@@ -36,8 +36,7 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
             patch.object(proxy, "PROXY_AUTH_TOKEN", ""),
             patch.object(proxy, "MAX_BODY_BYTES", 20971520),
             patch.object(xingchi_proxy, "XINGCHI_SESSION_FILTER_MODE", 0),
-            patch.dict(os.environ, {"XINGCHI_API_KEY": "xingchi-key-fixture", "OMNIAI_API_KEY": "omniai-key-fixture",
-                                    "FREEGG_API_KEY": "freegg-key-fixture", "MOYUU_API_KEY": "moyuu-key-fixture",
+            patch.dict(os.environ, {"XINGCHI_API_KEY": "xingchi-key-fixture", "FREEGG_API_KEY": "freegg-key-fixture",
                                     "CODEX_GATEWAY_API_KEY": "primary-key-fixture"}, clear=True),
         ):
             setting.start()
@@ -52,8 +51,7 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_picker_aliases_use_only_the_selected_provider_key(self):
         for app in (proxy.app, chat_proxy.app):
             async with self.client(app) as client:
-                for provider, host in (("xingchi", "api.xingchiapi.com"), ("omniai", "sub.omniai.cc"),
-                                       ("freegg", "freegg.app"), ("moyuu", "moyuu.cc")):
+                for provider, host in (("xingchi", "api.xingchiapi.com"), ("freegg", "freegg.app")):
                     for path in ("/v1/responses", "/responses", "/v1/responses/compact"):
                         payload = {"model": provider + "/gpt-test", "input": "hi", "previous_response_id": "keep"}
                         result = await client.post(path + "?tag=a&tag=b", json=payload, headers={
@@ -71,16 +69,32 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(json.loads(sent.content), {"model": "gpt-test", "input": "hi", "previous_response_id": "keep"})
                         self.assertEqual(payload["model"], provider + "/gpt-test")
 
-    async def test_chat_aliases_use_the_native_or_converted_provider_route(self):
+    async def test_chat_aliases_use_the_converted_provider_route(self):
         async with self.client(chat_proxy.app) as client:
-            for provider, target in (("xingchi", "/v1/responses"), ("omniai", "/v1/chat/completions"),
-                                     ("freegg", "/v1/responses"), ("moyuu", "/v1/responses")):
+            for provider, host in (("xingchi", "api.xingchiapi.com"), ("freegg", "freegg.app")):
                 result = await client.post("/v1/chat/completions", json={
                     "model": provider + "/gpt-test", "messages": [{"role": "user", "content": "hi"}],
                 })
                 self.assertEqual(result.status_code, 200)
-                self.assertEqual(self.calls[-1].url.path, target)
+                self.assertEqual(self.calls[-1].url.host, host)
+                self.assertEqual(self.calls[-1].url.path, "/v1/responses")
                 self.assertEqual(json.loads(self.calls[-1].content)["model"], "gpt-test")
+
+    async def test_retired_providers_are_not_exposed_or_forwarded(self):
+        for app in (proxy.app, chat_proxy.app):
+            async with self.client(app) as client:
+                health = (await client.get("/_health")).json()
+                self.assertEqual(set(health["additional_upstreams"]), {"xingchi", "freegg"})
+                self.assertEqual(health["provider_model_prefixes"], ["xingchi", "freegg"])
+                for provider in ("omniai", "moyuu"):
+                    self.assertEqual((await client.get(f"/{provider}/v1/models")).status_code, 404)
+                    self.assertEqual((await client.post(f"/{provider}/v1/responses", json={})).status_code, 404)
+                    for path in ("/v1/responses", "/v1/chat/completions", "/xingchi/v1/responses/compact"):
+                        result = await client.post(path, json={"model": provider.upper() + "/gpt-test"})
+                        self.assertEqual(result.status_code, 400)
+                        self.assertEqual(result.json()["error"]["code"], "unsupported_provider")
+                        self.assertFalse(result.json()["error"]["retryable"])
+        self.assertEqual(self.calls, [])
 
     async def test_desktop_and_codex_routes_rotate_sessions_and_preserve_streams(self):
         routes = (
@@ -126,12 +140,11 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_token_count_aliases_do_not_fall_back_to_the_anchor_provider(self):
         async with self.client(proxy.app) as client:
-            for provider, host in (("xingchi", "api.xingchiapi.com"), ("omniai", "sub.omniai.cc")):
-                result = await client.post("/v1/responses/input_tokens", json={"model": provider + "/gpt-test", "input": "hi"})
-                self.assertEqual(result.status_code, 200)
-                self.assertEqual(self.calls[-1].url.host, host)
-                self.assertEqual(self.calls[-1].url.path, "/v1/responses/input_tokens")
-                self.assertEqual(json.loads(self.calls[-1].content)["model"], "gpt-test")
+            result = await client.post("/v1/responses/input_tokens", json={"model": "xingchi/gpt-test", "input": "hi"})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(self.calls[-1].url.host, "api.xingchiapi.com")
+            self.assertEqual(self.calls[-1].url.path, "/v1/responses/input_tokens")
+            self.assertEqual(json.loads(self.calls[-1].content)["model"], "gpt-test")
             before = len(self.calls)
             result = await client.post("/xingchi/v1/responses/input_tokens", json={"model": "freegg/gpt-test", "input": "hi"})
             self.assertEqual(result.status_code, 400)
@@ -146,10 +159,10 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.calls[-1].url.host, "agentrouter.org")
             self.assertEqual(self.calls[-1].content, body)
             self.assertEqual(self.calls[-1].headers["authorization"], "Bearer primary-client")
-            result = await client.post("/omniai/responses", json={"model": "gpt-test", "input": "hi"},
-                                       headers={"authorization": "Bearer omniai-client"})
+            result = await client.post("/freegg/responses", json={"model": "gpt-test", "input": "hi"},
+                                       headers={"authorization": "Bearer freegg-client"})
             self.assertEqual(result.status_code, 200)
-            self.assertEqual(self.calls[-1].headers["authorization"], "Bearer omniai-client")
+            self.assertEqual(self.calls[-1].headers["authorization"], "Bearer freegg-client")
 
     async def test_matching_native_alias_keeps_the_existing_client_key(self):
         with patch.dict(os.environ, {"XINGCHI_API_KEY": ""}):
@@ -163,24 +176,23 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cross_provider_picker_switch_does_not_forward_the_anchor_key(self):
         async with self.client(chat_proxy.app) as client:
-            for provider, host in (("omniai", "sub.omniai.cc"), ("freegg", "freegg.app"), ("moyuu", "moyuu.cc")):
-                result = await client.post("/xingchi/v1/responses", json={"model": provider + "/gpt-test", "input": "hi"},
-                                           headers={"authorization": "Bearer existing-xingchi-key"})
-                self.assertEqual(result.status_code, 200)
-                self.assertEqual(self.calls[-1].url.host, host)
-                self.assertEqual(self.calls[-1].headers["authorization"], f"Bearer {provider}-key-fixture")
-            with patch.dict(os.environ, {"OMNIAI_API_KEY": ""}):
+            result = await client.post("/xingchi/v1/responses", json={"model": "freegg/gpt-test", "input": "hi"},
+                                       headers={"authorization": "Bearer existing-xingchi-key"})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(self.calls[-1].url.host, "freegg.app")
+            self.assertEqual(self.calls[-1].headers["authorization"], "Bearer freegg-key-fixture")
+            with patch.dict(os.environ, {"FREEGG_API_KEY": ""}):
                 before = len(self.calls)
-                result = await client.post("/xingchi/v1/responses", json={"model": "omniai/gpt-test", "input": "hi"},
+                result = await client.post("/xingchi/v1/responses", json={"model": "freegg/gpt-test", "input": "hi"},
                                            headers={"authorization": "Bearer existing-xingchi-key"})
                 self.assertEqual(result.status_code, 400)
                 self.assertEqual(result.json()["error"]["code"], "provider_api_key_missing")
                 self.assertEqual(len(self.calls), before)
 
     async def test_missing_provider_key_is_a_local_non_retryable_error(self):
-        with patch.dict(os.environ, {"OMNIAI_API_KEY": ""}):
+        with patch.dict(os.environ, {"FREEGG_API_KEY": ""}):
             async with self.client(proxy.app) as client:
-                result = await client.post("/v1/responses", json={"model": "omniai/gpt-test", "input": "hi"},
+                result = await client.post("/v1/responses", json={"model": "freegg/gpt-test", "input": "hi"},
                                            headers={"authorization": "Bearer must-not-be-reused"})
         self.assertEqual(result.status_code, 400)
         self.assertEqual(result.json()["error"]["code"], "provider_api_key_missing")
@@ -215,9 +227,9 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_opaque_native_encoding_is_preserved_unless_picker_routing_is_required(self):
         async with self.client(proxy.app) as client:
-            result = await client.post("/omniai/responses", content=b"opaque-encoded-body", headers={
+            result = await client.post("/freegg/responses", content=b"opaque-encoded-body", headers={
                 "content-type": "application/json", "content-encoding": "unsupported-codec",
-                "authorization": "Bearer native-omniai-key",
+                "authorization": "Bearer native-freegg-key",
             })
             self.assertEqual(result.status_code, 200)
             self.assertEqual(self.calls[-1].content, b"opaque-encoded-body")
@@ -231,7 +243,7 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.calls), before)
 
     async def test_encoded_aliases_are_decoded_and_length_is_recomputed(self):
-        original = '{"model":"omniai/gpt-test","input":"你好"}'.encode("utf-8")
+        original = '{"model":"freegg/gpt-test","input":"你好"}'.encode("utf-8")
         for encoding, compress in (("gzip", gzip.compress), ("deflate", zlib.compress)):
             async with self.client(proxy.app) as client:
                 result = await client.post("/v1/responses", content=compress(original), headers={
@@ -244,7 +256,7 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(int(sent.headers["content-length"]), len(sent.content))
 
     async def test_compressed_expansion_cannot_bypass_the_body_limit(self):
-        body = gzip.compress(json.dumps({"model": "omniai/gpt-test", "input": "x" * 4000}).encode())
+        body = gzip.compress(json.dumps({"model": "freegg/gpt-test", "input": "x" * 4000}).encode())
         with patch.object(proxy, "MAX_BODY_BYTES", 256):
             async with self.client(proxy.app) as client:
                 result = await client.post("/v1/responses", content=body, headers={
@@ -255,12 +267,12 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_alias_does_not_allow_a_different_target_url(self):
         async with self.client(proxy.app) as client:
-            result = await client.post("/v1/responses", json={"model": "omniai/vendor/model", "input": "hi"})
+            result = await client.post("/v1/responses", json={"model": "freegg/vendor/model", "input": "hi"})
             self.assertEqual(result.status_code, 200)
-            self.assertEqual(self.calls[-1].url.host, "sub.omniai.cc")
+            self.assertEqual(self.calls[-1].url.host, "freegg.app")
             self.assertEqual(json.loads(self.calls[-1].content)["model"], "vendor/model")
             before = len(self.calls)
-            result = await client.post("/v1/responses", json={"model": "omniai/", "input": "hi"})
+            result = await client.post("/v1/responses", json={"model": "freegg/", "input": "hi"})
             self.assertEqual(result.status_code, 400)
             self.assertEqual(result.json()["error"]["code"], "invalid_model_alias")
             self.assertEqual(len(self.calls), before)
@@ -269,7 +281,7 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
         stream = ByteStream([b'data: {"type":"response.output_text.delta","delta":"first"}\n\n'], stall=True)
         self.results.append(httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=stream))
         messages = asyncio.Queue()
-        await messages.put({"type": "http.request", "body": b'{"model":"omniai/gpt-test","input":"hi","stream":true}', "more_body": False})
+        await messages.put({"type": "http.request", "body": b'{"model":"freegg/gpt-test","input":"hi","stream":true}', "more_body": False})
         first = asyncio.Event()
 
         async def send(message):
@@ -287,7 +299,7 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(task, timeout=2)
             self.assertTrue(stream.closed)
             self.assertFalse(self.upstream.is_closed)
-            self.assertEqual(self.calls[-1].url.host, "sub.omniai.cc")
+            self.assertEqual(self.calls[-1].url.host, "freegg.app")
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -295,10 +307,10 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
 
 class ModelAliasTests(unittest.TestCase):
     def test_alias_parsing(self):
-        self.assertEqual(split_model_alias("OmniAi/vendor/gpt-test"), ("omniai", "vendor/gpt-test"))
+        self.assertEqual(split_model_alias("FreeGG/vendor/gpt-test"), ("freegg", "vendor/gpt-test"))
         self.assertIsNone(split_model_alias("gpt-test"))
         self.assertIsNone(split_model_alias("unrelated/gpt-test"))
-        for model in ("omniai/", "xingchi/ ", "freegg/gpt\n", "moyuu/"):
+        for model in ("xingchi/ ", "freegg/", "freegg/gpt\n"):
             with self.assertRaises(ValueError):
                 split_model_alias(model)
 

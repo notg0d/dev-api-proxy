@@ -113,7 +113,7 @@ def session_filter_status(mode: int | None = None) -> str:
         return "metadata filtering (mode 1)"
     if mode == 2:
         return (f"metadata filtering; session rotation every {SESSION_ROTATE_AFTER} requests (mode 2); "
-                f"history summaries at {xingchi_context.COMPACT_AT_TURNS} model turns")
+                f"{xingchi_context.COMPACTION_STRATEGY} history compaction at {xingchi_context.COMPACT_AT_TURNS} model turns")
     return f"unknown mode ({mode})"
 
 

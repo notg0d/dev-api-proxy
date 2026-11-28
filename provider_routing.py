@@ -9,7 +9,8 @@ from typing import Callable
 from request_guard import allowed_methods
 
 
-PROVIDER_LABELS = {"xingchi": "Xingchi", "omniai": "OmniAi", "freegg": "FreeGG", "moyuu": "Moyuu"}
+PROVIDER_LABELS = {"xingchi": "Xingchi", "freegg": "FreeGG"}
+_RETIRED_PROVIDER_ALIASES = frozenset({"omniai", "moyuu"})
 MODEL_ROUTING_PATHS = frozenset({
     "/v1/responses", "/responses", "/v1/responses/compact", "/responses/compact",
     "/v1/responses/input_tokens", "/responses/input_tokens",
@@ -20,6 +21,11 @@ _CLIENT_CREDENTIAL_HEADERS = frozenset({
     b"openai-organization", b"openai-project", b"proxy-authorization",
 })
 _PROVIDER_AUTH_HEADERS = frozenset({b"authorization", b"x-api-key", b"x-goog-api-key"})
+
+
+def is_retired_model_alias(model: str) -> bool:
+    provider, separator, _ = model.partition("/")
+    return bool(separator) and provider.lower() in _RETIRED_PROVIDER_ALIASES
 
 
 def split_model_alias(model: str) -> tuple[str, str] | None:
@@ -118,6 +124,9 @@ class ProviderModelRouter:
                 return
 
         if isinstance(payload, dict) and isinstance(payload.get("model"), str):
+            if is_retired_model_alias(payload["model"]):
+                await reject(400, "unsupported_provider", "This provider is no longer supported; choose a supported provider")
+                return
             try:
                 alias = split_model_alias(payload["model"])
             except ValueError as exc:

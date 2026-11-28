@@ -86,6 +86,21 @@ class HistoryBoundaryTests(unittest.TestCase):
             else:
                 self.assertIsNone(chunks)
 
+    def test_local_transcript_bounds_multibyte_excerpts_and_omits_opaque_content(self):
+        prefix = [
+            {"role": "user", "content": [{"type": "input_text", "text": "Original request"},
+                                         {"type": "input_image", "image_url": "image-marker"}]},
+            {"type": "reasoning", "encrypted_content": "opaque-marker"},
+            *[{"role": "assistant", "content": "周" * 7000}] * 100,
+            {"type": "function_call_output", "output": [{"type": "input_text", "text": "Latest result"}]},
+        ]
+        transcript = xingchi_context._local_transcript(prefix)
+        self.assertIn("user: Original request", transcript)
+        self.assertTrue(transcript.endswith("tool result: Latest result"))
+        self.assertLessEqual(len(transcript.encode("utf-8")), xingchi_context.MAX_SUMMARY_BYTES)
+        self.assertNotIn("image-marker", transcript)
+        self.assertNotIn("opaque-marker", transcript)
+
 
 class XingchiContextTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -104,6 +119,7 @@ class XingchiContextTests(unittest.IsolatedAsyncioTestCase):
             patch.object(proxy, "PROXY_AUTH_TOKEN", ""),
             patch.object(proxy, "MAX_BODY_BYTES", 20971520),
             patch.object(xingchi_proxy, "XINGCHI_SESSION_FILTER_MODE", 2),
+            patch.object(xingchi_context, "COMPACTION_STRATEGY", "model"),
             patch.dict(os.environ, {"XINGCHI_API_KEY": "fixture-key"}, clear=True),
         ):
             setting.start()
@@ -257,6 +273,66 @@ class XingchiContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertTrue(stream.closed)
         self.assertEqual(len(xingchi_context._SUMMARY_CACHE), 0)
+
+    async def test_forbidden_summary_can_be_replaced_with_local_compaction(self):
+        async def respond(request):
+            self.calls.append(request)
+            payload = json.loads(request.content)
+            if payload.get("instructions") == xingchi_context._SUMMARY_INSTRUCTIONS:
+                return httpx.Response(403, json={"error": {"code": "client_not_allowed"}})
+            return generation_response()
+
+        trusted = {"role": "developer", "content": "Project rules."}
+        items = [trusted] + history(98)[:-1] + [
+            {"type": "function_call", "call_id": "active", "name": "read", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "active", "output": "Active file content"},
+            {"role": "assistant", "content": "Current result"},
+            {"role": "user", "content": "Continue the task."},
+        ]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as upstream:
+            with patch.object(proxy, "_SHARED_CLIENT", upstream):
+                async with self.client() as client:
+                    payload = {"model": "test", "input": items, "previous_response_id": "old-chain",
+                               "store": False, "instructions": "Original instructions."}
+                    failed = await client.post("/xingchi/v1/responses", json=payload)
+                    self.assertEqual(failed.status_code, 403)
+                    self.assertIn("XINGCHI_CONTEXT_COMPACTION=local", failed.json()["error"]["message"])
+                    self.assertEqual(len(self.calls), 1)
+                    with patch.object(xingchi_context, "COMPACTION_STRATEGY", "local"):
+                        result = await client.post("/xingchi/v1/responses", json=payload)
+                        health = await client.get("/_health")
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(health.json()["xingchi_context_strategy"], "local")
+        self.assertEqual(len(self.calls), 2)
+        forwarded = json.loads(self.calls[-1].content)
+        self.assertEqual(forwarded["input"][0], trusted)
+        self.assertIn("user: Request 0", forwarded["input"][1]["content"])
+        self.assertIn("assistant: Result 63", forwarded["input"][1]["content"])
+        self.assertEqual(forwarded["input"][2:], items[129:])
+        self.assertEqual(forwarded["instructions"], payload["instructions"])
+        self.assertFalse(forwarded["store"])
+        self.assertNotIn("previous_response_id", forwarded)
+        self.assertEqual(xingchi_context.model_turn_count(forwarded["input"]), 36)
+        self.assertEqual(self.calls[-1].headers["authorization"], "Bearer fixture-key")
+
+    async def test_local_compaction_keeps_upstream_permission_errors(self):
+        rejection = {"error": {"code": "permission_denied", "message": "Model access denied"}}
+        for app in (proxy.app, chat_proxy.app):
+            for path, field in (("/xingchi/codex/v1/responses", "input"),
+                                ("/v1/responses", "input"),
+                                ("/xingchi/v1/chat/completions", "messages")):
+                self.script.append(httpx.Response(403, json=rejection))
+                before = len(self.calls)
+                with patch.object(xingchi_context, "COMPACTION_STRATEGY", "local"):
+                    async with self.client(app) as client:
+                        model = "xingchi/test" if path == "/v1/responses" else "test"
+                        result = await client.post(path, json={"model": model, field: history(100)})
+                self.assertEqual(result.status_code, 403)
+                self.assertEqual(result.json(), rejection)
+                self.assertEqual(len(self.calls), before + 1)
+                sent = self.calls[-1]
+                self.assertEqual(sent.headers["authorization"], "Bearer fixture-key")
+                self.assertEqual(xingchi_context.model_turn_count(json.loads(sent.content)["input"]), 36)
 
     async def test_non_json_content_is_not_rewritten(self):
         body = json.dumps({"model": "test", "input": history(100)}).encode()

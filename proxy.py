@@ -1,7 +1,7 @@
 """Local Responses gateway for OpenCode and other compatible clients.
 
 Primary requests use bounded recovery, supplied-history sanitization, and SSE
-inspection. Native Xingchi, OmniAi, FreeGG, and Moyuu relays retain their own policy.
+inspection. Native Xingchi and FreeGG relays retain their own policy.
 The request guard and model-prefix router run before upstream work. Individual
 responses own connection cleanup; retries never replay committed output.
 See README.md and docs/ for setup, limits, credential rules, and validation.
@@ -203,8 +203,6 @@ _load_env()
 # Native provider configuration must see the same .env values as the main proxy.
 import xingchi_proxy
 import freegg_proxy
-import omniai_proxy
-import moyuu_proxy
 
 UPSTREAM = os.environ.get("AGENTROUTER_UPSTREAM", "https://agentrouter.org").rstrip("/")
 DEFAULT_LISTEN_HOST = "127.0.0.1"
@@ -791,8 +789,6 @@ def redact_sensitive(text: str) -> str:
         os.environ.get("AGENTROUTER_API_KEY"), os.environ.get("CODEX_AGENTROUTER_GATEWAY_KEY"),
         os.environ.get("XINGCHI_API_KEY"),
         os.environ.get("FREEGG_API_KEY"),
-        os.environ.get("OMNIAI_API_KEY"),
-        os.environ.get("MOYUU_API_KEY"),
     ):
         if secret:
             text = text.replace(secret, "[redacted]")
@@ -1035,9 +1031,7 @@ def print_startup_summary(
     providers = (
         ("Primary", primary_upstream or UPSTREAM, "/v1", primary_fallback),
         ("Xingchi", xingchi_proxy.UPSTREAM, "/xingchi/v1", bool(os.environ.get("XINGCHI_API_KEY"))),
-        ("OmniAi", omniai_proxy.UPSTREAM, "/omniai/v1", bool(os.environ.get("OMNIAI_API_KEY"))),
         ("FreeGG", freegg_proxy.UPSTREAM, "/freegg/v1", bool(os.environ.get("FREEGG_API_KEY"))),
-        ("Moyuu", moyuu_proxy.UPSTREAM, "/moyuu/v1", bool(os.environ.get("MOYUU_API_KEY"))),
     )
     lines = build_summary(
         mode=mode, host=host or LISTEN_HOST, port=PORT if port is None else port, providers=providers,
@@ -1074,7 +1068,7 @@ async def _app_lifespan(_: FastAPI):
 
 app = FastAPI(
     title="dev-api-proxy",
-    description="Local Responses proxy for OpenCode with primary-upstream recovery and native Xingchi, FreeGG, OmniAi, and Moyuu routes",
+    description="Local Responses proxy for OpenCode with primary-upstream recovery and native Xingchi and FreeGG routes",
     version=VERSION,
     lifespan=_app_lifespan,
 )
@@ -1127,13 +1121,14 @@ async def health():
         "max_images_per_request": MAX_IMAGES_PER_REQUEST,
         "xingchi_session_filter_mode": xingchi_proxy.XINGCHI_SESSION_FILTER_MODE,
         "xingchi_context_compaction": xingchi_proxy.XINGCHI_SESSION_FILTER_MODE == 2,
+        "xingchi_context_strategy": (xingchi_proxy.xingchi_context.COMPACTION_STRATEGY
+                                     if xingchi_proxy.XINGCHI_SESSION_FILTER_MODE == 2 else None),
         "provider_model_prefixes": list(PROVIDER_LABELS),
         "listen": f"{LISTEN_HOST}:{PORT}",
         "uptime_seconds": uptime_s,
         "upstream": UPSTREAM,
         "additional_upstreams": {
             "xingchi": xingchi_proxy.UPSTREAM, "freegg": freegg_proxy.UPSTREAM,
-            "omniai": omniai_proxy.UPSTREAM, "moyuu": moyuu_proxy.UPSTREAM,
         },
         "stats": STATS,
     }
@@ -2110,8 +2105,6 @@ async def recover_responses_request(
 
 xingchi_proxy.register_routes(app, sys.modules[__name__])
 freegg_proxy.register_routes(app, sys.modules[__name__])
-omniai_proxy.register_routes(app, sys.modules[__name__])
-moyuu_proxy.register_routes(app, sys.modules[__name__])
 
 
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])

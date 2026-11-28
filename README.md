@@ -1,20 +1,19 @@
 # dev-api-proxy
 
 `dev-api-proxy` is a local API gateway for OpenCode, ChatGPT desktop, Codex, and compatible AI clients.
-It provides primary-upstream recovery and separate Xingchi, OmniAi, FreeGG, and Moyuu routes.
+It provides primary-upstream recovery and separate Xingchi and FreeGG routes.
 The default primary upstream is AgentRouter. You can use another compatible server.
 
-**Current release: [v1.9.0](https://github.com/notg0d/dev-api-proxy/releases/tag/v1.9.0).**
+**Current release: [v1.10.0](https://github.com/notg0d/dev-api-proxy/releases/tag/v1.10.0).**
 Both proxy modes report this version in `/_health`.
 
 ## What it does
 
 - Accepts Responses requests and, in combined mode, primary Chat Completions requests.
-- Converts primary, Xingchi, FreeGG, and Moyuu Chat Completions requests to Responses.
-- Relays OmniAi Chat Completions without conversion.
+- Converts primary, Xingchi, and FreeGG Chat Completions requests to Responses.
 - Keeps each native provider's routes, keys, formats, and retry state separate.
 - Adds provider-labelled models to the ChatGPT desktop model picker through a generated catalog.
-- Supports optional Xingchi session filtering, session-header rotation, and history summaries.
+- Supports optional Xingchi session filtering, session-header rotation, and history compaction.
 - Applies local authentication, upload limits, SSE limits, and disconnect cancellation.
 - Shows one startup summary with all configured providers and active settings.
 
@@ -91,9 +90,7 @@ Unknown routes return `404`. Incorrect methods return `405`.
 | --- | --- | --- |
 | Primary | `http://127.0.0.1:8789/v1` | `https://agentrouter.org` |
 | Xingchi | `http://127.0.0.1:8789/xingchi/v1` | `https://api.xingchiapi.com` |
-| OmniAi | `http://127.0.0.1:8789/omniai/v1` | `https://sub.omniai.cc` |
 | FreeGG | `http://127.0.0.1:8789/freegg/v1` | `https://freegg.app` |
-| Moyuu | `http://127.0.0.1:8789/moyuu/v1` | `https://moyuu.cc` |
 
 Use port `8788` with `proxy.py`.
 For Anthropic and Gemini clients, see [protocol-specific URLs](docs/providers.md#client-base-urls).
@@ -108,13 +105,14 @@ Set `XINGCHI_SESSION_FILTER_MODE` to:
 
 - `0`: disabled, the default.
 - `1`: remove session metadata from headers, query parameters, and JSON outside protected conversation fields.
-- `2`: filter metadata, rotate session headers at 88 sends, and summarize history at 88 model turns.
+- `2`: filter metadata, rotate session headers at 88 sends, and compact history at 88 model turns.
 
 Rotation state and summary caches are in memory, per process. Retry attempts count toward rotation.
-Mode `2` summarizes older context in forwarded Responses requests, including requests converted from Chat Completions.
+Mode `2` compacts older context in forwarded Responses requests, including requests converted from Chat Completions.
 It retains recent turns and leaves the client's saved conversation unchanged.
-Summary requests use bounded chunks; unchanged prefixes reuse cached summaries.
-Each uncached chunk uses an additional model request. Summaries can omit older details.
+By default, each uncached summary chunk uses an additional model request.
+If that request returns `403`, set `XINGCHI_CONTEXT_COMPACTION=local` in `.env` and restart the proxy.
+Local compaction keeps bounded text excerpts and sends no summary requests. It can omit older details.
 The proxy cannot increase provider quotas.
 See [Xingchi session filtering](docs/providers.md#xingchi-session-filtering).
 
@@ -128,14 +126,6 @@ Use the identifier for your client version. Empty preserves the caller's `User-A
 The override applies only to Xingchi, including summary requests. Provider credentials and model permissions still apply.
 See the [configuration reference](docs/configuration.md#providers-and-authentication).
 
-### OmniAi routes
-
-OmniAi has its own `/omniai` namespace and `OMNIAI_API_KEY` fallback.
-Responses, Chat Completions, Anthropic, and Gemini keep their native protocol formats.
-The Xingchi session filter does not apply to OmniAi.
-Use `/omniai/v1` unless your account requires a compatibility path.
-See [OmniAi support and verification](docs/providers.md#omniai).
-
 ### FreeGG routes
 
 FreeGG has its own `/freegg` namespace and `FREEGG_API_KEY` fallback.
@@ -144,22 +134,13 @@ Native Anthropic, Gemini, image, audio, and other permitted routes remain availa
 Responses input-token counts and Anthropic token-count routes are not exposed for FreeGG.
 See [FreeGG routes](docs/providers.md#freegg).
 
-### Moyuu routes
-
-Moyuu has its own `/moyuu` namespace and `MOYUU_API_KEY` fallback.
-It runs New API and shares the FreeGG route allowlist and Chat conversion policy.
-Native Anthropic, Gemini, image, audio, and other permitted routes remain available.
-The Xingchi session filter does not apply to Moyuu.
-See [Moyuu support and verification](docs/providers.md#moyuu).
-
 ### Chat Completions conversion
 
 | Request path | Behavior |
 | --- | --- |
 | Primary Chat in combined mode | Convert to Responses and use primary recovery |
-| Xingchi, FreeGG, or Moyuu Chat | Convert directly to that provider's Responses endpoint |
-| OmniAi Chat | Native relay |
-| Xingchi or OmniAi Codex-facade Chat | Convert to `/backend-api/codex/responses` |
+| Xingchi or FreeGG Chat | Convert directly to that provider's Responses endpoint |
+| Xingchi Codex-facade Chat | Convert to `/backend-api/codex/responses` |
 
 Converted output includes text, reasoning, and function calls.
 Conversion does not implement every OpenAI API feature.
@@ -174,9 +155,7 @@ Without a client key, each native relay uses only its own configured fallback:
 
 ```dotenv
 XINGCHI_API_KEY=your-xingchi-key
-OMNIAI_API_KEY=your-omniai-key
 FREEGG_API_KEY=your-freegg-key
-MOYUU_API_KEY=your-moyuu-key
 ```
 
 Primary forwarding preserves `Authorization` and otherwise tries `CODEX_GATEWAY_API_KEY`, then `AGENTROUTER_API_KEY`.
@@ -206,7 +185,7 @@ Do not expose this gateway as a public service.
 ### OpenCode
 
 Use `~/.config/opencode/opencode.jsonc` for global desktop and CLI provider definitions.
-Use separate provider entries and labels such as `OmniAi · GPT-6.1 Sol`.
+Use separate provider entries for the primary, Xingchi, and FreeGG routes.
 The model display name does not change its wire ID or provider URL.
 See [OpenCode setup](docs/clients.md#opencode-desktop-and-cli) and [the example](examples/opencode.jsonc).
 
@@ -217,9 +196,7 @@ ChatGPT desktop can use one gateway connection with provider-qualified model IDs
 | Picker choice | Wire model sent by the client | Actual upstream model |
 | --- | --- | --- |
 | `Xingchi · GPT-6.1 Sol` | `xingchi/gpt-6.1-sol` | `gpt-6.1-sol` on Xingchi |
-| `OmniAi · GPT-6.1 Sol` | `omniai/gpt-6.1-sol` | `gpt-6.1-sol` on OmniAi |
 | `FreeGG · GPT-6.1 Sol` | `freegg/gpt-6.1-sol` | `gpt-6.1-sol` on FreeGG |
-| `Moyuu · GPT-6.1 Sol` | `moyuu/gpt-6.1-sol` | `gpt-6.1-sol` on Moyuu |
 
 The proxy routes these IDs to the selected provider. It does not merely relabel the models.
 Cross-provider choices use that provider's proxy-side key, never the original connection's key.
@@ -231,6 +208,10 @@ See [ChatGPT desktop picker setup](docs/clients.md#several-providers-in-chatgpts
 Codex and ChatGPT desktop share the user-level `.codex/config.toml` on Windows.
 CLI profiles are separate files; they are not the desktop setup procedure.
 See [direct provider setup](docs/clients.md#chatgpt-desktop-and-codex) and [CLI profiles](docs/clients.md#codex-cli-profiles).
+
+OmniAi and Moyuu routes and model aliases are no longer supported.
+Remove their provider entries from client configuration and regenerate any provider-labelled catalog.
+Requests to `/omniai` and `/moyuu` return `404`; old `omniai/` and `moyuu/` model aliases return `400`.
 
 ## Session recovery
 
@@ -297,7 +278,8 @@ It does not expose key values. Review logs before sharing them; upstream errors 
 | Local `413` | Check `PROXY_MAX_BODY_BYTES` and request size |
 | Upstream `413` | Shorten history, reduce images, or compact client-side; the service controls its own limit |
 | `provider_api_key_missing` | Configure the selected provider's fallback key on the proxy |
-| `xingchi_context_compaction_failed` | Retry `/compact` or start a new session; the client's saved history remains unchanged |
+| `xingchi_context_compaction_failed` with HTTP `403` | Set `XINGCHI_CONTEXT_COMPACTION=local` and restart the proxy |
+| Other `xingchi_context_compaction_failed` errors | Retry `/compact` or start a new session; the client's saved history remains unchanged |
 | New feature absent from health | Stop the old worker and restart it; the launcher can reuse an existing process |
 | Model absent or unauthorized | Check the client credential source and account model access |
 | Interrupted stream | Review the cause; delivered output is not replayed |
@@ -319,4 +301,4 @@ Wait for active requests to finish before stopping the proxy.
 Update a clean checkout, preserve `.env`, then restart the selected proxy mode.
 Restart ChatGPT desktop after changing its provider or catalog configuration.
 OpenCode watches configuration files; a config change alone does not require a service restart.
-See [v1.9.0 upgrade notes](CHANGELOG.md#190---2026-11-26).
+See [v1.10.0 upgrade notes](CHANGELOG.md#1100---2026-11-28).

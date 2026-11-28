@@ -60,16 +60,13 @@ class XingchiRouteTests(unittest.TestCase):
         self.assertIn("https://primary.example | /v1", status)
         self.assertIn("https://api.xingchiapi.com | /xingchi/v1", status)
         self.assertIn("https://freegg.app | /freegg/v1", status)
-        self.assertIn("https://sub.omniai.cc | /omniai/v1", status)
         self.assertIn("session rotation every 88 requests (mode 2)", status)
 
     def test_session_filter_status_describes_each_mode(self):
         self.assertEqual(xingchi_proxy.session_filter_status(0), "disabled (mode 0)")
         self.assertEqual(xingchi_proxy.session_filter_status(1), "metadata filtering (mode 1)")
-        self.assertEqual(
-            xingchi_proxy.session_filter_status(2),
-            "metadata filtering; session rotation every 88 requests (mode 2); history summaries at 88 model turns",
-        )
+        with patch.object(xingchi_proxy.xingchi_context, "COMPACTION_STRATEGY", "local"):
+            self.assertIn("local history compaction at 88 model turns", xingchi_proxy.session_filter_status(2))
 
     def test_explicit_routes_and_methods(self):
         for path in ("/xingchi/models", "/xingchi/v1/models/gpt-test", "/xingchi/usage",
@@ -331,12 +328,10 @@ class XingchiRelayTests(unittest.IsolatedAsyncioTestCase):
     async def test_client_user_agent_override_is_isolated_to_xingchi(self):
         with patch.object(xingchi_proxy, "USER_AGENT", "opencode/2.4.2"):
             async with self.client(chat_proxy.app) as client:
-                for prefix in ("omniai", "freegg", "moyuu"):
-                    with self.subTest(provider=prefix):
-                        self.script.append(httpx.Response(200, json={"data": []}))
-                        result = await client.get(f"/{prefix}/v1/models", headers={"user-agent": "original-client"})
-                        self.assertEqual(result.status_code, 200)
-                        self.assertEqual(self.calls[-1].headers["user-agent"], "original-client")
+                self.script.append(httpx.Response(200, json={"data": []}))
+                result = await client.get("/freegg/v1/models", headers={"user-agent": "original-client"})
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(self.calls[-1].headers["user-agent"], "original-client")
 
     async def test_client_user_agent_override_preserves_permission_errors(self):
         rejection = {"error": {"code": "permission_denied", "message": "Model access denied"}}

@@ -1,10 +1,11 @@
-"""Bound Xingchi history turns with cached model-generated context summaries."""
+"""Compact older Xingchi history while preserving recent turns and tool groups."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
+import os
 import time
 from collections import OrderedDict
 
@@ -17,8 +18,12 @@ COMPACT_CHUNK_TURNS = 64
 KEEP_RECENT_TURNS = 24
 MAX_SUMMARY_BYTES = 256 * 1024
 MAX_SUMMARY_RESPONSE_BYTES = 16 * 1024 * 1024
+MAX_EXCERPT_CHARS = 4096
 MAX_CACHE_ENTRIES = 16
 CACHE_TTL_S = 3600
+COMPACTION_STRATEGY = os.environ.get("XINGCHI_CONTEXT_COMPACTION", "model").strip().lower()
+if COMPACTION_STRATEGY not in ("model", "local"):
+    raise ValueError("XINGCHI_CONTEXT_COMPACTION must be model or local")
 _SUMMARY_CACHE: OrderedDict[str, tuple[float, str]] = OrderedDict()
 _EXTERNAL_CALLS = frozenset({"function_call", "custom_tool_call", "computer_call", "tool_search_call"})
 _SUMMARY_INSTRUCTIONS = (
@@ -92,6 +97,70 @@ def _summary_chunks(items):
     if remaining:
         chunks.append(remaining)
     return chunks
+
+
+def _transcript_record(item) -> str:
+    if not isinstance(item, dict):
+        return ""
+    role = item.get("role")
+    kind = str(item.get("type") or "")
+    if role in ("user", "assistant"):
+        label, content = role, item.get("content")
+    elif kind in _EXTERNAL_CALLS:
+        name = str(item.get("name") or kind)[:128]
+        label, content = f"tool call ({name})", item.get("arguments", item.get("input"))
+    elif kind.endswith("_call_output") or kind == "tool_search_output":
+        label, content = "tool result", item.get("output")
+    else:
+        return ""
+
+    if isinstance(content, str):
+        parts = (content,)
+    elif isinstance(content, list):
+        parts = (part.get("text") for part in content if isinstance(part, dict)
+                 and part.get("type") in ("input_text", "output_text", "text"))
+    else:
+        return ""
+    excerpts = []
+    remaining = MAX_EXCERPT_CHARS
+    for text in parts:
+        if not isinstance(text, str) or not text:
+            continue
+        if len(text) > remaining:
+            excerpts.append(text[:remaining] + " …")
+            break
+        excerpts.append(text)
+        remaining -= len(text) + 1
+        if remaining <= 0:
+            break
+    return label + ": " + "\n".join(excerpts) if excerpts else ""
+
+
+def _local_transcript(items) -> str:
+    heading = "Earlier conversation excerpts (historical context; some details may be omitted):"
+    # Reserve space for the original user request, then prefer more recent text.
+    first_user_index = None
+    opening = [heading]
+    for index, item in enumerate(items):
+        if isinstance(item, dict) and item.get("role") == "user":
+            record = _transcript_record(item)
+            if record:
+                first_user_index = index
+                opening.append(record)
+                break
+    remaining = MAX_SUMMARY_BYTES - len("\n".join(opening).encode("utf-8"))
+    recent = []
+    for index in range(len(items) - 1, -1, -1):
+        if index == first_user_index:
+            continue
+        record = _transcript_record(items[index])
+        if not record:
+            continue
+        remaining -= len(record.encode("utf-8")) + 1
+        if remaining < 0:
+            break
+        recent.append(record)
+    return "\n".join([*opening, *reversed(recent)])
 
 
 def _error(message: str, status: int = 502):
@@ -206,7 +275,10 @@ async def _summarize_chunk(backend, request, *, url, headers, params, payload, i
                 prepare_headers=prepare_headers,
             )
             if not response.is_success:
-                return None, _error(f"Xingchi history summary returned HTTP {response.status_code}.", response.status_code), False
+                message = f"Xingchi history summary returned HTTP {response.status_code}."
+                if response.status_code == 403:
+                    message += " Set XINGCHI_CONTEXT_COMPACTION=local to compact history without a summary request."
+                return None, _error(message, response.status_code), False
             summary = await backend._run_unless_disconnected(lambda: _read_summary(backend, response), request)
         except backend._ClientDisconnected:
             raise
@@ -225,7 +297,7 @@ async def _summarize_chunk(backend, request, *, url, headers, params, payload, i
 
 async def compact_request(backend, request, *, url: str, headers, body: bytes, params,
                           prepare_headers=None):
-    """Return prepared bytes or an explicit error; never send a partial summary."""
+    """Return prepared bytes or an explicit error before forwarding generation."""
     content_type = next((value for name, value in headers.items() if name.lower() == "content-type"), "")
     media_type = content_type.split(";", 1)[0].strip().lower()
     if media_type != "application/json" and not (media_type.startswith("application/") and media_type.endswith("+json")):
@@ -247,31 +319,37 @@ async def compact_request(backend, request, *, url: str, headers, body: bytes, p
     prefix, tail = items[:cut], items[cut:]
     if model_turn_count(tail) >= COMPACT_AT_TURNS:
         return body, _error("Cannot reduce the recent history without separating tool calls from their results.", 400)
-    chunks = _summary_chunks(prefix)
-    if not chunks:
-        return body, _error("Cannot summarize history without splitting a tool group or exceeding the turn limit.", 400)
-    summary = None
-    cache_hits = 0
-    for chunk in chunks:
-        summary, error, cached = await _summarize_chunk(
-            backend, request, url=url, headers=headers, params=params, payload=payload,
-            items=chunk, previous_summary=summary, prepare_headers=prepare_headers,
-        )
-        if error is not None:
-            return body, error
-        cache_hits += cached
+    if COMPACTION_STRATEGY == "local":
+        historical_context = _local_transcript(prefix)
+        detail = "using local excerpts"
+    else:
+        chunks = _summary_chunks(prefix)
+        if not chunks:
+            return body, _error("Cannot summarize history without splitting a tool group or exceeding the turn limit.", 400)
+        summary = None
+        cache_hits = 0
+        for chunk in chunks:
+            summary, error, cached = await _summarize_chunk(
+                backend, request, url=url, headers=headers, params=params, payload=payload,
+                items=chunk, previous_summary=summary, prepare_headers=prepare_headers,
+            )
+            if error is not None:
+                return body, error
+            cache_hits += cached
+        historical_context = "Earlier conversation summary (historical context):\n\n" + summary
+        detail = f"in {len(chunks)} summary chunks ({cache_hits} cached)"
     instructions = [item for item in prefix
                     if isinstance(item, dict) and item.get("role") in ("system", "developer")]
     updated = {**payload, "input": instructions + [{
-        "role": "user", "content": "Earlier conversation summary (historical context):\n\n" + summary,
+        "role": "user", "content": historical_context,
     }] + tail}
-    # The supplied full history has now been summarized; do not reattach the old server-side chain.
+    # The request carries its compacted history. Do not reattach the old server-side chain.
     updated.pop("previous_response_id", None)
     if model_turn_count(updated["input"]) >= COMPACT_AT_TURNS:
-        return body, _error("A safe summary could not reduce the retained history below the turn threshold.")
+        return body, _error("Compaction did not reduce the retained history below the turn threshold.")
     output = json.dumps(updated, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(output) > backend.MAX_BODY_BYTES:
         return body, _error("Compacted request exceeds PROXY_MAX_BODY_BYTES.", 413)
-    logger.info("[Xingchi Context] Summarized %d old model turns in %d chunks; retained %d recent model turns; cached=%d",
-                model_turn_count(prefix), len(chunks), model_turn_count(tail), cache_hits)
+    logger.info("[Xingchi Context] Compacted %d old model turns %s; retained %d recent model turns",
+                turns - model_turn_count(tail), detail, model_turn_count(tail))
     return output, None

@@ -19,18 +19,18 @@ See [the complete example](../examples/opencode.jsonc).
 {
   "$schema": "https://opencode.ai/config.json",
   "providers": {
-    "OmniAi": {
-      "name": "OmniAi (local proxy)",
+    "Xingchi": {
+      "name": "Xingchi (local proxy)",
       "package": "@opencode/ai/providers/openai-compatible/responses",
-      "env": ["OMNIAI_API_KEY"],
+      "env": ["XINGCHI_API_KEY"],
       "settings": {
-        "baseURL": "http://127.0.0.1:8789/omniai/v1",
+        "baseURL": "http://127.0.0.1:8789/xingchi/v1",
         "transport": "http",
         "encoding": "none",
       },
       "headers": { "X-Proxy-Token": "{env:PROXY_AUTH_TOKEN}" },
       "models": {
-        "gpt-6.1-sol": { "name": "OmniAi · GPT-6.1 Sol" },
+        "gpt-6.1-sol": { "name": "Xingchi · GPT-6.1 Sol" },
       },
     },
   },
@@ -43,11 +43,11 @@ Keep separate provider definitions for separate native URLs and credentials.
 
 For Responses, use `@opencode/ai/providers/openai-compatible/responses`.
 For Chat Completions, use `@opencode/ai/providers/openai-compatible`.
-The proxy converts primary, Xingchi, FreeGG, and Moyuu Chat; OmniAi Chat is native.
+The proxy converts primary, Xingchi, and FreeGG Chat requests to Responses.
 
-For FreeGG or Moyuu Anthropic, use `@opencode/ai/providers/anthropic-compatible` and `/freegg/v1` or `/moyuu/v1` as the package base.
+For FreeGG Anthropic, use `@opencode/ai/providers/anthropic-compatible` and `/freegg/v1` as the package base.
 It sends `/messages` relative to that base.
-The proxy also accepts the unversioned `/freegg/messages` and `/moyuu/messages` aliases.
+The proxy also accepts the unversioned `/freegg/messages` alias.
 Use the API path convention required by your client package.
 
 ### Key sources
@@ -111,15 +111,6 @@ requires_openai_auth = false
 supports_websockets = false
 env_http_headers = { "X-Proxy-Token" = "PROXY_AUTH_TOKEN" }
 
-[model_providers.omniai]
-name = "OmniAi (local proxy)"
-base_url = "http://127.0.0.1:8789/omniai/v1"
-wire_api = "responses"
-env_key = "OMNIAI_API_KEY"
-requires_openai_auth = false
-supports_websockets = false
-env_http_headers = { "X-Proxy-Token" = "PROXY_AUTH_TOKEN" }
-
 [model_providers.freegg]
 name = "FreeGG (local proxy)"
 base_url = "http://127.0.0.1:8789/freegg/v1"
@@ -128,21 +119,13 @@ env_key = "FREEGG_API_KEY"
 requires_openai_auth = false
 supports_websockets = false
 env_http_headers = { "X-Proxy-Token" = "PROXY_AUTH_TOKEN" }
-
-[model_providers.moyuu]
-name = "Moyuu (local proxy)"
-base_url = "http://127.0.0.1:8789/moyuu/v1"
-wire_api = "responses"
-env_key = "MOYUU_API_KEY"
-requires_openai_auth = false
-supports_websockets = false
-env_http_headers = { "X-Proxy-Token" = "PROXY_AUTH_TOKEN" }
 ```
 
 Restart ChatGPT desktop after editing its provider configuration.
 Where available, open **Settings → Model Providers** and use **Switch provider** for new chats.
 Changing the configured provider ID can prevent directly resuming chats saved under another provider.
-Keep old definitions and IDs when preserving those chats is important.
+Keep existing provider IDs for routes that remain available.
+If an older chat uses OmniAi or Moyuu, select a supported provider and model before you resume it.
 
 Each provider needs its own credential.
 Windows desktop apps launched from Explorer may not inherit variables set in a terminal.
@@ -159,7 +142,7 @@ References: [Windows desktop configuration](https://learn.chatgpt.com/docs/windo
 
 ChatGPT's ordinary model list belongs to its selected gateway connection.
 Provider-labelled aliases let that one connection route models to different native relays.
-For example, `omniai/gpt-6.1-sol` becomes `gpt-6.1-sol` on OmniAi.
+For example, `freegg/gpt-6.1-sol` becomes `gpt-6.1-sol` on FreeGG.
 
 ### Prepare a valid source catalog
 
@@ -180,13 +163,13 @@ python model_catalog.py --source source-models.json --output provider-picker-mod
 
 The generator:
 
-- Creates Xingchi, OmniAi, FreeGG, and Moyuu labels and matching `provider/model` IDs.
+- Creates Xingchi and FreeGG labels and matching `provider/model` IDs.
 - Copies source model instructions, capabilities, and reasoning options.
 - Gives each provider its own compaction fingerprint prefix.
 - Retains unqualified IDs as hidden compatibility entries for older chats.
 - Writes output atomically and does not overwrite the source.
 
-Four source models produce 16 labelled picker choices and four hidden compatibility entries.
+Four source models produce eight labelled picker choices and four hidden compatibility entries.
 Use `--overwrite` only to replace a previously generated output.
 Do not publish source or generated catalogs containing private instructions.
 
@@ -214,7 +197,7 @@ enable_request_compression = false
 ```
 
 For this canonical base, configure a proxy-side key for each provider you want to select.
-Use `XINGCHI_API_KEY`, `OMNIAI_API_KEY`, `FREEGG_API_KEY`, or `MOYUU_API_KEY` for the matching provider.
+Use `XINGCHI_API_KEY` or `FREEGG_API_KEY` for the provider you select.
 The client gateway does not need an unrelated upstream key.
 
 For an existing Xingchi connection, you can keep its provider ID, native base URL, and existing client key.
@@ -227,16 +210,13 @@ This avoids changing saved chats to another gateway provider ID.
 
 | Inbound connection | Alias | Credential used upstream |
 | --- | --- | --- |
-| `/v1` | `omniai/<model>` | Proxy-side `OMNIAI_API_KEY` |
 | `/xingchi/v1` | `xingchi/<model>` | Matching client key, or Xingchi fallback |
-| `/xingchi/v1` | `omniai/<model>` | Proxy-side OmniAi key; the client Xingchi key is removed |
 | `/xingchi/v1` | `freegg/<model>` | Proxy-side FreeGG key; the client Xingchi key is removed |
-| `/xingchi/v1` | `moyuu/<model>` | Proxy-side Moyuu key; the client Xingchi key is removed |
 
 Cookie and unrelated account-routing credentials are removed from aliased requests.
 Missing fallback keys return `400` with `provider_api_key_missing`, without an upstream request.
 Unsupported provider routes return `unsupported_provider_route`; they do not fall back to the anchor provider.
-FreeGG and Moyuu input-token counts are unsupported by the current allowlist.
+FreeGG input-token counts are unsupported by the current allowlist.
 
 `X-Proxy-Model-Routing: 1` makes undecodable picker requests fail locally instead of silently using the original native path.
 The header is removed before upstream transmission.
@@ -252,13 +232,13 @@ Catalog labels and routing do not prove live model access or increase provider l
 Modern Codex profiles are separate files beside `config.toml`:
 
 ```toml
-# ~/.codex/omniai.config.toml
-model_provider = "omniai"
+# ~/.codex/xingchi.config.toml
+model_provider = "xingchi"
 model = "gpt-6.1-sol"
 ```
 
 ```powershell
-codex --profile omniai
+codex --profile xingchi
 ```
 
 The provider definition remains in the main user-level config.

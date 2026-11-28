@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from provider_routing import PROVIDER_LABELS, split_model_alias
+from provider_routing import PROVIDER_LABELS, is_retired_model_alias, split_model_alias
 
 
 def build_provider_catalog(source: dict) -> dict:
@@ -24,7 +24,7 @@ def build_provider_catalog(source: dict) -> dict:
     for model in models:
         if not isinstance(model, dict) or not isinstance(model.get("slug"), str) or not model["slug"].strip():
             raise ValueError("Every source model must have a non-empty slug")
-        if split_model_alias(model["slug"]) is not None:
+        if is_retired_model_alias(model["slug"]) or split_model_alias(model["slug"]) is not None:
             raise ValueError("Use an unqualified source catalog, not an already generated catalog")
         if model["slug"] in seen:
             raise ValueError("Source catalog contains duplicate model slugs")

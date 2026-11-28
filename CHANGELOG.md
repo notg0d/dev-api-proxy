@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.10.0 - 2026-11-28
+
+### Removed
+
+- OmniAi and Moyuu relays, fallback keys, picker entries, and client examples.
+- Requests to the retired routes return `404`. Old picker aliases return `400 unsupported_provider`.
+
+### Fixed
+
+- Optional local Xingchi compaction can continue long requests without a separate summary call.
+- If a model summary returns `403`, the error gives the local compaction setting.
+
+### Upgrade notes
+
+Restart the proxy to load v1.10.0. Remove OmniAi and Moyuu from client settings and regenerate any provider-labelled catalog.
+If Xingchi rejects a summary request, set `XINGCHI_CONTEXT_COMPACTION=local` with `XINGCHI_SESSION_FILTER_MODE=2`.
+Local compaction uses text excerpts for older history. Recent turns and the client's saved history stay intact.
+
 ## 1.9.0 - 2026-11-26
 
 ### Added

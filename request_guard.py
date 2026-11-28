@@ -26,8 +26,6 @@ POST_PATHS = frozenset({
 
 XINGCHI_PREFIX = "/xingchi"
 FREEGG_PREFIX = "/freegg"
-OMNIAI_PREFIX = "/omniai"
-MOYUU_PREFIX = "/moyuu"
 NEWAPI_POST_PATHS = frozenset({
     "/v1/responses", "/v1/responses/compact", "/v1/chat/completions", "/v1/completions",
     "/v1/messages", "/v1/embeddings", "/v1/moderations", "/v1/rerank",
@@ -39,11 +37,6 @@ NEWAPI_POST_PATHS = frozenset({
 def freegg_upstream_path(path: str) -> str:
     """Map the isolated FreeGG namespace to native New API routes."""
     return _newapi_upstream_path(path, FREEGG_PREFIX)
-
-
-def moyuu_upstream_path(path: str) -> str:
-    """Map the isolated Moyuu namespace to native New API routes."""
-    return _newapi_upstream_path(path, MOYUU_PREFIX)
 
 
 def _newapi_upstream_path(path: str, prefix: str) -> str:
@@ -96,11 +89,6 @@ def xingchi_upstream_path(path: str) -> str:
     return _sub2api_upstream_path(path, XINGCHI_PREFIX)
 
 
-def omniai_upstream_path(path: str) -> str:
-    """Map the isolated OmniAi namespace to the Sub2API gateway routes."""
-    return _sub2api_upstream_path(path, OMNIAI_PREFIX)
-
-
 def _sub2api_upstream_path(path: str, prefix: str) -> str:
     if not path.startswith(prefix + "/"):
         return ""
@@ -145,12 +133,8 @@ def _sub2api_allowed_methods(path: str, prefix: str) -> frozenset[str]:
 
 
 def allowed_methods(path: str) -> frozenset[str]:
-    if path.startswith(OMNIAI_PREFIX + "/"):
-        return _sub2api_allowed_methods(path, OMNIAI_PREFIX)
     if path.startswith(FREEGG_PREFIX + "/"):
         return _newapi_allowed_methods(path, FREEGG_PREFIX)
-    if path.startswith(MOYUU_PREFIX + "/"):
-        return _newapi_allowed_methods(path, MOYUU_PREFIX)
     if path.startswith(XINGCHI_PREFIX + "/"):
         return _xingchi_allowed_methods(path)
     if path in ("/_health", "/_stats", "/v1/models", "/models"):
