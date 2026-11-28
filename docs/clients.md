@@ -44,6 +44,8 @@ Keep separate provider definitions for separate native URLs and credentials.
 For Responses, use `@opencode/ai/providers/openai-compatible/responses`.
 For Chat Completions, use `@opencode/ai/providers/openai-compatible`.
 The proxy converts primary, Xingchi, and FreeGG Chat requests to Responses.
+ExosAI Chat stays native. Use `@opencode/ai/providers/openai-compatible` with `http://127.0.0.1:8789/exosai/v1`.
+The example includes a separate `ExosAI` provider with its own `EXOSAI_API_KEY` source.
 
 For FreeGG Anthropic, use `@opencode/ai/providers/anthropic-compatible` and `/freegg/v1` as the package base.
 It sends `/messages` relative to that base.
@@ -119,7 +121,23 @@ env_key = "FREEGG_API_KEY"
 requires_openai_auth = false
 supports_websockets = false
 env_http_headers = { "X-Proxy-Token" = "PROXY_AUTH_TOKEN" }
+
+[model_providers.exosai]
+name = "ExosAI (local proxy)"
+base_url = "http://127.0.0.1:8789/exosai/v1"
+wire_api = "responses"
+env_key = "EXOSAI_API_KEY"
+requires_openai_auth = false
+supports_websockets = false
+request_max_retries = 0
+stream_max_retries = 0
+capabilities = { remote_compaction = "unsupported" }
+env_http_headers = { "X-Proxy-Token" = "PROXY_AUTH_TOKEN" }
 ```
+
+Codex requires Responses. ExosAI documents that endpoint, but its public catalog currently marks model Responses support as false.
+Verify authenticated support before using ExosAI with Codex or ChatGPT desktop.
+The provider definition registers a connection; it does not establish model access.
 
 Restart ChatGPT desktop after editing its provider configuration.
 Where available, open **Settings → Model Providers** and use **Switch provider** for new chats.
@@ -163,13 +181,14 @@ python model_catalog.py --source source-models.json --output provider-picker-mod
 
 The generator:
 
-- Creates Xingchi and FreeGG labels and matching `provider/model` IDs.
+- Creates Xingchi, FreeGG, and ExosAI labels and matching `provider/model` IDs.
 - Copies source model instructions, capabilities, and reasoning options.
 - Gives each provider its own compaction fingerprint prefix.
 - Retains unqualified IDs as hidden compatibility entries for older chats.
 - Writes output atomically and does not overwrite the source.
 
-Four source models produce eight labelled picker choices and four hidden compatibility entries.
+Four source models produce twelve labelled picker choices and four hidden compatibility entries.
+Remove generated choices that the selected provider does not list or support through Responses.
 Use `--overwrite` only to replace a previously generated output.
 Do not publish source or generated catalogs containing private instructions.
 
@@ -197,7 +216,7 @@ enable_request_compression = false
 ```
 
 For this canonical base, configure a proxy-side key for each provider you want to select.
-Use `XINGCHI_API_KEY` or `FREEGG_API_KEY` for the provider you select.
+Use `XINGCHI_API_KEY`, `FREEGG_API_KEY`, or `EXOSAI_API_KEY` for the provider you select.
 The client gateway does not need an unrelated upstream key.
 
 For an existing Xingchi connection, you can keep its provider ID, native base URL, and existing client key.
@@ -212,11 +231,13 @@ This avoids changing saved chats to another gateway provider ID.
 | --- | --- | --- |
 | `/xingchi/v1` | `xingchi/<model>` | Matching client key, or Xingchi fallback |
 | `/xingchi/v1` | `freegg/<model>` | Proxy-side FreeGG key; the client Xingchi key is removed |
+| `/xingchi/v1` | `exosai/<model>` | Proxy-side ExosAI key; the client Xingchi key is removed |
 
 Cookie and unrelated account-routing credentials are removed from aliased requests.
 Missing fallback keys return `400` with `provider_api_key_missing`, without an upstream request.
 Unsupported provider routes return `unsupported_provider_route`; they do not fall back to the anchor provider.
-FreeGG input-token counts are unsupported by the current allowlist.
+FreeGG and ExosAI input-token counts are unsupported by the current allowlist.
+ExosAI also does not expose `/responses/compact`.
 
 `X-Proxy-Model-Routing: 1` makes undecodable picker requests fail locally instead of silently using the original native path.
 The header is removed before upstream transmission.

@@ -26,6 +26,11 @@ POST_PATHS = frozenset({
 
 XINGCHI_PREFIX = "/xingchi"
 FREEGG_PREFIX = "/freegg"
+EXOSAI_PREFIX = "/exosai"
+EXOSAI_POST_PATHS = frozenset({
+    "/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/images/generations",
+})
+_EXOSAI_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*(?:/[A-Za-z0-9][A-Za-z0-9._:-]*)*\Z")
 NEWAPI_POST_PATHS = frozenset({
     "/v1/responses", "/v1/responses/compact", "/v1/chat/completions", "/v1/completions",
     "/v1/messages", "/v1/embeddings", "/v1/moderations", "/v1/rerank",
@@ -37,6 +42,25 @@ NEWAPI_POST_PATHS = frozenset({
 def freegg_upstream_path(path: str) -> str:
     """Map the isolated FreeGG namespace to native New API routes."""
     return _newapi_upstream_path(path, FREEGG_PREFIX)
+
+
+def exosai_upstream_path(path: str) -> str:
+    """Map versioned and unversioned ExosAI aliases to its public API."""
+    if not path.startswith(EXOSAI_PREFIX + "/"):
+        return ""
+    path = path[len(EXOSAI_PREFIX):]
+    return path if path.startswith("/v1/") else "/v1" + path
+
+
+def _exosai_allowed_methods(path: str) -> frozenset[str]:
+    path = exosai_upstream_path(path)
+    if path in ("/v1/models", "/v1/catalog"):
+        return frozenset({"GET"})
+    if path in EXOSAI_POST_PATHS:
+        return frozenset({"POST"})
+    if path.startswith("/v1/models/") and _EXOSAI_MODEL_RE.fullmatch(path[len("/v1/models/"):]):
+        return frozenset({"GET"})
+    return frozenset()
 
 
 def _newapi_upstream_path(path: str, prefix: str) -> str:
@@ -133,6 +157,8 @@ def _sub2api_allowed_methods(path: str, prefix: str) -> frozenset[str]:
 
 
 def allowed_methods(path: str) -> frozenset[str]:
+    if path.startswith(EXOSAI_PREFIX + "/"):
+        return _exosai_allowed_methods(path)
     if path.startswith(FREEGG_PREFIX + "/"):
         return _newapi_allowed_methods(path, FREEGG_PREFIX)
     if path.startswith(XINGCHI_PREFIX + "/"):

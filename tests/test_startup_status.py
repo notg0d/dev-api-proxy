@@ -43,7 +43,8 @@ class StartupStatusTests(unittest.TestCase):
 
     def test_summary_does_not_disclose_provider_keys(self):
         output = io.StringIO()
-        with patch.dict(os.environ, {"XINGCHI_API_KEY": "private-xingchi-key", "FREEGG_API_KEY": "private-freegg-key"},
+        with patch.dict(os.environ, {"XINGCHI_API_KEY": "private-xingchi-key", "FREEGG_API_KEY": "private-freegg-key",
+                                     "EXOSAI_API_KEY": "private-exosai-key"},
                         clear=True), \
                 patch.object(proxy, "PROXY_AUTH_TOKEN", "private-local-token"), contextlib.redirect_stdout(output):
             proxy.print_startup_summary(mode="combined", host="127.0.0.1", port=8789)
@@ -52,6 +53,7 @@ class StartupStatusTests(unittest.TestCase):
         self.assertIn("Version      " + proxy.VERSION, text)
         self.assertIn("/xingchi/v1 | client key or configured fallback", text)
         self.assertIn("/freegg/v1 | client key or configured fallback", text)
+        self.assertIn("/exosai/v1 | client key or configured fallback", text)
         self.assertNotIn("private-", text)
         self.assertNotIn("No fallback AgentRouter", text)
 
@@ -67,6 +69,7 @@ class StartupLifespanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(output.getvalue().count(f"dev-api-proxy | {mode}"), 1)
             self.assertIn("/xingchi/v1", output.getvalue())
             self.assertIn("/freegg/v1", output.getvalue())
+            self.assertIn("/exosai/v1", output.getvalue())
 
     async def test_launcher_suppresses_only_the_duplicate_worker_summary(self):
         for module in (proxy, chat_proxy):

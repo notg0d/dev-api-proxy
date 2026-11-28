@@ -20,10 +20,10 @@ class ModelCatalogTests(unittest.TestCase):
         ]}
         original = copy.deepcopy(source)
         catalog = build_provider_catalog(source)
-        self.assertEqual(len(catalog["models"]), 6)
+        self.assertEqual(len(catalog["models"]), 8)
         self.assertEqual(source, original)
-        self.assertEqual([item["priority"] for item in catalog["models"]], list(range(6)))
-        for provider, label, offset in (("xingchi", "Xingchi", 0), ("freegg", "FreeGG", 2)):
+        self.assertEqual([item["priority"] for item in catalog["models"]], list(range(8)))
+        for provider, label, offset in (("xingchi", "Xingchi", 0), ("freegg", "FreeGG", 2), ("exosai", "ExosAI", 4)):
             first = catalog["models"][offset]
             self.assertEqual(split_model_alias(first["slug"]), (provider, "gpt-test"))
             self.assertEqual(first["display_name"], label + " · GPT Test")
@@ -31,7 +31,7 @@ class ModelCatalogTests(unittest.TestCase):
             self.assertEqual(first["context_window"], 1000000)
             self.assertEqual(first["comp_hash"], provider + "/source-cache-hash")
             self.assertEqual(catalog["models"][offset + 1]["supported_reasoning_levels"], original["models"][1]["supported_reasoning_levels"])
-        for old, compatibility in zip(original["models"], catalog["models"][4:]):
+        for old, compatibility in zip(original["models"], catalog["models"][6:]):
             self.assertEqual(compatibility["slug"], old["slug"])
             self.assertEqual(compatibility["visibility"], "hide")
             self.assertEqual(compatibility.get("model_messages"), old.get("model_messages"))

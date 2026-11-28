@@ -485,7 +485,8 @@ def register_chat_conversion(
 
 
 def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstream=None,
-                    prefix: str = XINGCHI_PREFIX, path_mapper=xingchi_upstream_path) -> None:
+                    prefix: str = XINGCHI_PREFIX, path_mapper=xingchi_upstream_path,
+                    retry_requests: bool = True) -> None:
     """Install the same native relay on both proxy applications."""
     label = PROVIDER_LABELS[provider]
     logger = _ProviderLogger(logging.getLogger("xingchi-proxy"), {"label": label})
@@ -537,6 +538,8 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
                            if provider == "xingchi" and XINGCHI_SESSION_FILTER_MODE == 2 else {}),
                     )
                 except backend.RETRYABLE_TRANSPORT_ERRORS as exc:
+                    if not retry_requests:
+                        raise
                     diagnostic = backend.describe_exception(exc)
                     if not backend._retryable_transport_error(exc):
                         logger.warning("[Xingchi Retry Stopped] Transport recovery disabled: %s", diagnostic)
@@ -556,7 +559,7 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
                     continue
                 is_rate_limit = response.status_code == 429
                 is_server_error = response.status_code in RETRYABLE_SERVER_STATUSES
-                if not is_rate_limit and not is_server_error:
+                if not retry_requests or (not is_rate_limit and not is_server_error):
                     break
                 if recovery_deadline is None:
                     recovery_budget = MAX_429_RECOVERY_S if is_rate_limit else MAX_SERVER_ERROR_RECOVERY_S

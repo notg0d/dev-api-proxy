@@ -9,6 +9,7 @@ A retry after accepted work can cause duplicate execution or additional charges.
 | --- | --- | --- | --- |
 | Primary Responses and primary Chat in combined mode | Shared primary recovery loop | Six transient retries; separate bounded resource-mismatch fallback | Yes |
 | Native Xingchi and FreeGG relays | Native relay loop | Two retries within eight seconds from first eligible failure | No |
+| Native ExosAI relay | Single transport attempt | No automatic retries | No |
 | Converted Xingchi/FreeGG Chat and Xingchi Codex-facade Chat | Transport helper | Two transport attempts total | No |
 | Generic primary forwarding | Transport helper | Two transport attempts total | No; response is buffered |
 
@@ -65,11 +66,17 @@ Native response-body failures and already committed SSE do not enter the native 
 The latest HTTP error body, status, and eligible headers are preserved when recovery stops.
 Native retries do not start the primary shared cooldown.
 
+ExosAI uses a single attempt for every route, including Chat and Responses.
+Its contract states that a `retryable` error does not authorize automatic inference retries.
+The relay preserves the error, request ID, and retry hint so the client can decide what to do.
+This policy also applies when ExosAI is selected through a provider-qualified model ID.
+
 ## Provider Chat conversion
 
 Xingchi and FreeGG Chat requests are converted to Responses for compatibility.
 The Xingchi Codex facade also uses direct conversion.
 They can use one transport retry, not the native relay's HTTP retry window.
+ExosAI Chat is forwarded in its native format with one upstream attempt.
 
 Non-streaming conversion uses the helper's buffered read; an eligible ambiguous failure can repeat that attempt.
 Once an SSE conversion is handed to the downstream response, it does not receive pre-commit retry inspection.

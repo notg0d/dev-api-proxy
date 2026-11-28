@@ -45,6 +45,33 @@
         "gpt-6.1-sol": { "name": "FreeGG · GPT-6.1 Sol" }
       }
     },
+    "ExosAI": {
+      "name": "ExosAI (local proxy)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "env": ["EXOSAI_API_KEY"],
+      "settings": {
+        "baseURL": "http://127.0.0.1:8789/exosai/v1",
+        "transport": "http",
+        "encoding": "none"
+      },
+      "compatibility": { "maxTokensField": "max_tokens" },
+      "headers": {
+        "X-Proxy-Token": "{env:PROXY_AUTH_TOKEN}",
+        "X-ExosAI-Client": "opencode"
+      },
+      "models": {
+        "gpt-6.1-sol": {
+          "name": "ExosAI · GPT-6.1 Sol",
+          "capabilities": { "tools": true, "freeform": [], "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 200000 }
+        },
+        "gpt-6.2-sol": {
+          "name": "ExosAI · GPT-6.2 Sol",
+          "capabilities": { "tools": true, "freeform": [], "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 200000 }
+        }
+      }
+    },
     "FreeGG-Anthropic": {
       "name": "FreeGG Anthropic (local proxy)",
       "package": "@opencode/ai/providers/anthropic-compatible",

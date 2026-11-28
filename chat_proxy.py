@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 import proxy
 import xingchi_proxy
 import freegg_proxy
+import exosai_proxy
 
 logger = logging.getLogger("dev-api-proxy.combined")
 
@@ -739,6 +740,7 @@ async def health():
         "upstream": UPSTREAM,
         "additional_upstreams": {
             "xingchi": xingchi_proxy.UPSTREAM, "freegg": freegg_proxy.UPSTREAM,
+            "exosai": exosai_proxy.UPSTREAM,
         },
         "stats": STATS,
         "responses_stats": proxy.STATS,
@@ -811,6 +813,7 @@ async def handle_chat_completions(request: Request):
 
 xingchi_proxy.register_routes(app, proxy)
 freegg_proxy.register_routes(app, proxy)
+exosai_proxy.register_routes(app, proxy)
 
 
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])

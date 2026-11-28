@@ -12,6 +12,19 @@ requires_openai_auth = false
 supports_websockets = false
 env_http_headers = { "X-Proxy-Token" = "PROXY_AUTH_TOKEN" }
 
+# Responses availability depends on the ExosAI model. Check the authenticated catalog.
+[model_providers.exosai]
+name = "ExosAI (local proxy)"
+base_url = "http://127.0.0.1:8789/exosai/v1"
+wire_api = "responses"
+env_key = "EXOSAI_API_KEY"
+requires_openai_auth = false
+supports_websockets = false
+request_max_retries = 0
+stream_max_retries = 0
+capabilities = { remote_compaction = "unsupported" }
+env_http_headers = { "X-Proxy-Token" = "PROXY_AUTH_TOKEN" }
+
 [model_providers.freegg]
 name = "FreeGG (local proxy)"
 base_url = "http://127.0.0.1:8789/freegg/v1"

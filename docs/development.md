@@ -15,6 +15,7 @@ Do not use real provider keys or paid model requests for automated tests.
 | `xingchi_proxy.py` | Native relay implementation, provider Chat conversion, and optional Xingchi filtering |
 | `xingchi_context.py` | Xingchi history compaction with local excerpts or cached model summaries |
 | `freegg_proxy.py` | FreeGG registration and upstream setting |
+| `exosai_proxy.py` | Native ExosAI registration, upstream setting, and single-attempt policy |
 | `model_catalog.py` | Provider-labelled catalog generator with hidden compatibility entries |
 | `startup_status.py` | Shared credential-safe startup formatter |
 | `service.py` | Headless supervision, rotating logs, and update loop |
@@ -85,8 +86,8 @@ For example, after an approved release commit and tag exist:
 
 ```powershell
 git push origin main
-git push origin v1.10.0
-gh release create v1.10.0 --verify-tag --title "dev-api-proxy v1.10.0" --notes-file docs/releases/v1.10.0.md
+git push origin v1.11.0
+gh release create v1.11.0 --verify-tag --title "dev-api-proxy v1.11.0" --notes-file docs/releases/v1.11.0.md
 ```
 
 These commands publish work. Do not run them without release authorization.

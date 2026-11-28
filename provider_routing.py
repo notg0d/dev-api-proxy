@@ -9,7 +9,7 @@ from typing import Callable
 from request_guard import allowed_methods
 
 
-PROVIDER_LABELS = {"xingchi": "Xingchi", "freegg": "FreeGG"}
+PROVIDER_LABELS = {"xingchi": "Xingchi", "freegg": "FreeGG", "exosai": "ExosAI"}
 _RETIRED_PROVIDER_ALIASES = frozenset({"omniai", "moyuu"})
 MODEL_ROUTING_PATHS = frozenset({
     "/v1/responses", "/responses", "/v1/responses/compact", "/responses/compact",

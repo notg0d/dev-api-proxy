@@ -31,6 +31,8 @@ Configure client credentials separately or use proxy-side fallbacks for provider
 | `XINGCHI_USER_AGENT` | Empty | Optional Xingchi-only `User-Agent` override; empty preserves the caller's value |
 | `FREEGG_UPSTREAM` | `https://freegg.app` | FreeGG server; optional trailing `/v1` is normalized |
 | `FREEGG_API_KEY` | Empty | FreeGG fallback only |
+| `EXOSAI_UPSTREAM` | `https://api.exosai.tech` | ExosAI API server; optional trailing `/v1` is normalized |
+| `EXOSAI_API_KEY` | Empty | ExosAI fallback only; use an ExosAI Bearer key |
 | `PROXY_AUTH_TOKEN` | Empty | Separate local access token; required on non-loopback startup |
 
 Native server settings must be HTTP(S) origins, with optional `/v1`.

@@ -1,16 +1,17 @@
 # dev-api-proxy
 
 `dev-api-proxy` is a local API gateway for OpenCode, ChatGPT desktop, Codex, and compatible AI clients.
-It provides primary-upstream recovery and separate Xingchi and FreeGG routes.
+It provides primary-upstream recovery and separate Xingchi, FreeGG, and ExosAI routes.
 The default primary upstream is AgentRouter. You can use another compatible server.
 
-**Current release: [v1.10.0](https://github.com/notg0d/dev-api-proxy/releases/tag/v1.10.0).**
+**Current release: [v1.11.0](https://github.com/notg0d/dev-api-proxy/releases/tag/v1.11.0).**
 Both proxy modes report this version in `/_health`.
 
 ## What it does
 
 - Accepts Responses requests and, in combined mode, primary Chat Completions requests.
 - Converts primary, Xingchi, and FreeGG Chat Completions requests to Responses.
+- Relays ExosAI Chat, Responses, Anthropic, discovery, and image routes in their native formats.
 - Keeps each native provider's routes, keys, formats, and retry state separate.
 - Adds provider-labelled models to the ChatGPT desktop model picker through a generated catalog.
 - Supports optional Xingchi session filtering, session-header rotation, and history compaction.
@@ -91,6 +92,7 @@ Unknown routes return `404`. Incorrect methods return `405`.
 | Primary | `http://127.0.0.1:8789/v1` | `https://agentrouter.org` |
 | Xingchi | `http://127.0.0.1:8789/xingchi/v1` | `https://api.xingchiapi.com` |
 | FreeGG | `http://127.0.0.1:8789/freegg/v1` | `https://freegg.app` |
+| ExosAI | `http://127.0.0.1:8789/exosai/v1` | `https://api.exosai.tech` |
 
 Use port `8788` with `proxy.py`.
 For Anthropic and Gemini clients, see [protocol-specific URLs](docs/providers.md#client-base-urls).
@@ -134,6 +136,15 @@ Native Anthropic, Gemini, image, audio, and other permitted routes remain availa
 Responses input-token counts and Anthropic token-count routes are not exposed for FreeGG.
 See [FreeGG routes](docs/providers.md#freegg).
 
+### ExosAI routes
+
+ExosAI has its own `/exosai` namespace and `EXOSAI_API_KEY` fallback.
+Chat, Responses, Anthropic, image generation, and model discovery stay native.
+Requests use one upstream attempt, with errors and retry hints preserved for the client.
+Use native Chat in OpenCode. Check account and model Responses support before selecting ExosAI in ChatGPT/Codex.
+Compaction and token-count routes are not exposed for ExosAI.
+See [ExosAI routes and compatibility](docs/providers.md#exosai).
+
 ### Chat Completions conversion
 
 | Request path | Behavior |
@@ -141,6 +152,7 @@ See [FreeGG routes](docs/providers.md#freegg).
 | Primary Chat in combined mode | Convert to Responses and use primary recovery |
 | Xingchi or FreeGG Chat | Convert directly to that provider's Responses endpoint |
 | Xingchi Codex-facade Chat | Convert to `/backend-api/codex/responses` |
+| ExosAI Chat | Preserve native Chat Completions |
 
 Converted output includes text, reasoning, and function calls.
 Conversion does not implement every OpenAI API feature.
@@ -156,6 +168,7 @@ Without a client key, each native relay uses only its own configured fallback:
 ```dotenv
 XINGCHI_API_KEY=your-xingchi-key
 FREEGG_API_KEY=your-freegg-key
+EXOSAI_API_KEY=your-exosai-key
 ```
 
 Primary forwarding preserves `Authorization` and otherwise tries `CODEX_GATEWAY_API_KEY`, then `AGENTROUTER_API_KEY`.
@@ -185,7 +198,7 @@ Do not expose this gateway as a public service.
 ### OpenCode
 
 Use `~/.config/opencode/opencode.jsonc` for global desktop and CLI provider definitions.
-Use separate provider entries for the primary, Xingchi, and FreeGG routes.
+Use separate provider entries for the primary, Xingchi, FreeGG, and ExosAI routes.
 The model display name does not change its wire ID or provider URL.
 See [OpenCode setup](docs/clients.md#opencode-desktop-and-cli) and [the example](examples/opencode.jsonc).
 
@@ -197,6 +210,7 @@ ChatGPT desktop can use one gateway connection with provider-qualified model IDs
 | --- | --- | --- |
 | `Xingchi · GPT-6.1 Sol` | `xingchi/gpt-6.1-sol` | `gpt-6.1-sol` on Xingchi |
 | `FreeGG · GPT-6.1 Sol` | `freegg/gpt-6.1-sol` | `gpt-6.1-sol` on FreeGG |
+| `ExosAI · GPT-6.1 Sol` | `exosai/gpt-6.1-sol` | `gpt-6.1-sol` on ExosAI, subject to Responses support |
 
 The proxy routes these IDs to the selected provider. It does not merely relabel the models.
 Cross-provider choices use that provider's proxy-side key, never the original connection's key.
@@ -227,7 +241,8 @@ The proxy does not read, edit, or delete local chat history.
 ## Rate limits and timeouts
 
 Primary recovery has a shared cooldown and bounded retry count.
-Native provider relays use up to two retries within an eight-second window.
+Xingchi and FreeGG native relays use up to two retries within an eight-second window.
+ExosAI uses one attempt and returns errors without automatic retries.
 Known permanent errors do not receive automatic recovery.
 After client response headers, the proxy never replays text, tool calls, or the request.
 
@@ -301,4 +316,4 @@ Wait for active requests to finish before stopping the proxy.
 Update a clean checkout, preserve `.env`, then restart the selected proxy mode.
 Restart ChatGPT desktop after changing its provider or catalog configuration.
 OpenCode watches configuration files; a config change alone does not require a service restart.
-See [v1.10.0 upgrade notes](CHANGELOG.md#1100---2026-11-28).
+See [v1.11.0 upgrade notes](CHANGELOG.md#1110---2026-11-28).

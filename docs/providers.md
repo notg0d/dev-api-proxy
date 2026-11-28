@@ -1,7 +1,7 @@
 # Providers and API routes
 
 Use the local namespace that matches your provider key and model access.
-Both proxy modes install the same Xingchi, FreeGG, and model-prefix routes.
+Both proxy modes install the same Xingchi, FreeGG, ExosAI, and model-prefix routes.
 The exact route and method allowlist is in `../request_guard.py`.
 
 ## Client base URLs
@@ -13,6 +13,7 @@ These examples use combined mode on port `8789`. Use `8788` with `proxy.py`.
 | Primary | `http://127.0.0.1:8789/v1` | `http://127.0.0.1:8789` | Not exposed as a primary Gemini namespace |
 | Xingchi | `http://127.0.0.1:8789/xingchi/v1` | `http://127.0.0.1:8789/xingchi` | `http://127.0.0.1:8789/xingchi/v1beta` |
 | FreeGG | `http://127.0.0.1:8789/freegg/v1` | `http://127.0.0.1:8789/freegg` | `http://127.0.0.1:8789/freegg/v1beta` |
+| ExosAI | `http://127.0.0.1:8789/exosai/v1` | `http://127.0.0.1:8789/exosai` | Not exposed |
 
 Clients differ in whether their base URL includes `/v1`.
 Check the final request path. Do not produce `/v1/v1/...`.
@@ -28,6 +29,7 @@ Without one, the relay uses its provider-specific variable:
 | --- | --- | --- |
 | `/xingchi` | `XINGCHI_API_KEY` | `https://api.xingchiapi.com` |
 | `/freegg` | `FREEGG_API_KEY` | `https://freegg.app` |
+| `/exosai` | `EXOSAI_API_KEY` | `https://api.exosai.tech` |
 
 Primary routes preserve `Authorization` and otherwise try `CODEX_GATEWAY_API_KEY`, then `AGENTROUTER_API_KEY`.
 `OPENAI_API_KEY` is not a primary proxy fallback.
@@ -188,6 +190,39 @@ The Xingchi session filter does not apply to FreeGG.
 [Public status](https://freegg.app/api/status) previously reported New API `v1.0.0-rc.49`.
 The [matching gateway source](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.49/router/relay-router.go) informed the route allowlist.
 Authenticated model access, generation, prices, and quotas were not verified by those public probes.
+
+## ExosAI
+
+Use the API host `https://api.exosai.tech`, with an ExosAI Bearer key.
+The website host `https://exosai.tech` is not the API host.
+ExosAI has a separate `/exosai` namespace and `EXOSAI_API_KEY` fallback.
+
+| Client route | Upstream route | Method |
+| --- | --- | --- |
+| `/exosai/v1/chat/completions` | `/v1/chat/completions` | `POST`, native Chat |
+| `/exosai/v1/responses` | `/v1/responses` | `POST`, native Responses |
+| `/exosai/v1/messages` | `/v1/messages` | `POST`, native Anthropic |
+| `/exosai/v1/images/generations` | `/v1/images/generations` | `POST` |
+| `/exosai/v1/models`, `/exosai/v1/models/{model}` | Same path without `/exosai` | `GET` |
+| `/exosai/v1/catalog` | `/v1/catalog` | `GET`, public upstream catalog |
+
+Each route also accepts an unversioned alias, such as `/exosai/chat/completions`.
+Model lookup accepts IDs with provider prefixes or suffixes, such as `deepseek/deepseek-v4.1-flash` and `deepseek-v4.1-flash:free`.
+The allowlist excludes compaction, token counts, Gemini routes, audio, embeddings, and account administration.
+
+ExosAI Chat stays native. The proxy does not translate it to Responses or apply Xingchi filtering.
+Each ExosAI request uses one upstream attempt. HTTP errors and retry hints return to the client for review.
+The proxy preserves the caller's identity headers. Set `X-ExosAI-Client: opencode` only in an actual OpenCode integration.
+The service applies model access and coding-client restrictions.
+
+On November 28, 2026, the public catalog listed Chat support and marked Responses support as false for its listed models.
+The documented Responses endpoint accepted unauthenticated probes far enough to return an authentication error.
+This confirms a route exists; it does not verify model generation or Responses support for an account.
+Use Chat in OpenCode. Before selecting ExosAI in ChatGPT/Codex, verify Responses support with your account.
+The public catalog is not a substitute for the authenticated model list.
+
+References: [API endpoints](https://docs.exosai.tech/endpoints), [authentication](https://docs.exosai.tech/authentication),
+[model directory](https://docs.exosai.tech/model-directory), and [public catalog](https://api.exosai.tech/v1/catalog).
 
 ## Errors and limits
 

@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.11.0 - 2026-11-28
+
+### Added
+
+- Native ExosAI routes under `/exosai` for Chat, Responses, Anthropic Messages, image generation, models, and the public catalog.
+- Separate `EXOSAI_UPSTREAM` and `EXOSAI_API_KEY` settings, `exosai/<model>` picker aliases, and ExosAI catalog labels.
+- ExosAI client examples, startup output, health data, key redaction, and updater compilation checks.
+
+### Behavior
+
+ExosAI Chat stays native and uses one upstream attempt. Errors and retry hints remain available to the client.
+Other providers keep their existing retry and conversion policies.
+ExosAI compaction and token-count routes are excluded from the allowlist.
+
+### Upgrade notes
+
+Restart the proxy to load v1.11.0. Configure an ExosAI key separately from existing provider keys.
+Use native Chat in OpenCode. Verify ExosAI model Responses support before selecting it in ChatGPT/Codex.
+Regenerate provider-labelled catalogs to add ExosAI, then remove choices the provider does not support.
+
 ## 1.10.0 - 2026-11-28
 
 ### Removed
