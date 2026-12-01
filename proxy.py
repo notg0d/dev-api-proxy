@@ -35,7 +35,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from request_guard import ProxyRequestGuard
-from provider_routing import ProviderModelRouter, PROVIDER_LABELS
+from provider_routing import ProviderModelRouter, PROVIDER_LABELS, XINGCHI_ANTHROPIC_KEY_ENV
 from startup_status import build_summary
 from version import VERSION
 
@@ -788,7 +788,7 @@ def redact_sensitive(text: str) -> str:
     for secret in (
         PROXY_AUTH_TOKEN, os.environ.get("CODEX_GATEWAY_API_KEY"),
         os.environ.get("AGENTROUTER_API_KEY"), os.environ.get("CODEX_AGENTROUTER_GATEWAY_KEY"),
-        os.environ.get("XINGCHI_API_KEY"),
+        os.environ.get("XINGCHI_API_KEY"), os.environ.get(XINGCHI_ANTHROPIC_KEY_ENV),
         os.environ.get("FREEGG_API_KEY"),
         os.environ.get("EXOSAI_API_KEY"),
     ):

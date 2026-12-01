@@ -4,7 +4,7 @@
 It provides primary-upstream recovery and separate Xingchi, FreeGG, and ExosAI routes.
 The default primary upstream is AgentRouter. You can use another compatible server.
 
-**Current release: [v1.12.0](https://github.com/notg0d/dev-api-proxy/releases/tag/v1.12.0).**
+**Current release: [v1.12.1](https://github.com/notg0d/dev-api-proxy/releases/tag/v1.12.1).**
 Both proxy modes report this version in `/_health`.
 
 ## What it does
@@ -169,6 +169,8 @@ Without a client key, each native relay uses only its own configured fallback:
 
 ```dotenv
 XINGCHI_API_KEY=your-xingchi-key
+# Optional, if Xingchi issued a separate Claude key.
+# XINGCHI_ANTHROPIC_API_KEY=your-xingchi-claude-key
 FREEGG_API_KEY=your-freegg-key
 EXOSAI_API_KEY=your-exosai-key
 ```
@@ -318,4 +320,4 @@ Wait for active requests to finish before stopping the proxy.
 Update a clean checkout, preserve `.env`, then restart the selected proxy mode.
 Restart ChatGPT desktop after changing its provider or catalog configuration.
 OpenCode watches configuration files; a config change alone does not require a service restart.
-See [v1.12.0 upgrade notes](CHANGELOG.md#1120---2026-12-01).
+See [v1.12.1 upgrade notes](CHANGELOG.md#1121---2026-12-01).

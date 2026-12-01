@@ -6,10 +6,16 @@ import json
 import os
 from typing import Callable
 
-from request_guard import allowed_methods
+from request_guard import allowed_methods, xingchi_upstream_path
 
 
 PROVIDER_LABELS = {"xingchi": "Xingchi", "freegg": "FreeGG", "exosai": "ExosAI"}
+XINGCHI_ANTHROPIC_KEY_ENV = "XINGCHI_ANTHROPIC_API_KEY"
+_XINGCHI_ANTHROPIC_UPSTREAM_PATHS = frozenset({
+    "/v1/messages", "/v1/messages/count_tokens",
+    "/antigravity/v1/messages", "/antigravity/v1/messages/count_tokens",
+    "/antigravity/models", "/antigravity/v1/models",
+})
 _RETIRED_PROVIDER_ALIASES = frozenset({"omniai", "moyuu"})
 _ANTHROPIC_ROUTING_PATHS = frozenset({
     "/v1/messages", "/messages", "/v1/messages/count_tokens", "/messages/count_tokens",
@@ -39,6 +45,14 @@ def split_model_alias(model: str) -> tuple[str, str] | None:
     if not upstream_model.strip() or any(ord(char) < 32 for char in upstream_model):
         raise ValueError("A provider-qualified model ID must include an upstream model name")
     return provider, upstream_model
+
+
+def provider_fallback_keys(provider: str, path: str) -> tuple[str, ...]:
+    """Return the credential variables in priority order for a local native path."""
+    provider_key = provider.upper() + "_API_KEY"
+    if provider == "xingchi" and xingchi_upstream_path(path) in _XINGCHI_ANTHROPIC_UPSTREAM_PATHS:
+        return XINGCHI_ANTHROPIC_KEY_ENV, provider_key
+    return (provider_key,)
 
 
 class ProviderModelRouter:
@@ -149,12 +163,12 @@ class ProviderModelRouter:
                 if scope["method"] not in allowed_methods(path):
                     await reject(400, "unsupported_provider_route", "This provider does not support the selected API route")
                     return
-                key_name = provider.upper() + "_API_KEY"
+                key_names = provider_fallback_keys(provider, path)
                 use_client_auth = provider == inbound_provider and any(
                     name.lower() in _PROVIDER_AUTH_HEADERS and value.strip() for name, value in headers
                 )
-                if not use_client_auth and not os.environ.get(key_name):
-                    await reject(400, "provider_api_key_missing", f"Configure {key_name} on the proxy to use {PROVIDER_LABELS[provider]} models")
+                if not use_client_auth and not any(os.environ.get(name) for name in key_names):
+                    await reject(400, "provider_api_key_missing", f"Configure {' or '.join(key_names)} on the proxy to use {PROVIDER_LABELS[provider]} models")
                     return
                 payload["model"] = upstream_model
                 body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")

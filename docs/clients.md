@@ -89,7 +89,9 @@ Check `/xingchi/v1/models` for the standard catalog and `/xingchi/antigravity/v1
 for the Antigravity catalog. A listed model does not guarantee inference access with your key.
 Use the exact provider ID, including any effort suffix. Do not substitute one Opus version for another.
 
-For the root Messages paths, configure `XINGCHI_API_KEY` on the proxy and restart its worker.
+For the root Messages paths, configure `XINGCHI_ANTHROPIC_API_KEY` on the proxy if
+Xingchi issued you a separate Claude key, then restart the worker. Leave `XINGCHI_API_KEY`
+as the GPT key; it also covers Messages if both APIs use one shared key.
 Use `xingchi/<model>` for the standard endpoint or `xingchi/antigravity/<model>` for Antigravity.
 A client that requires an Anthropic credential can use the placeholder `local-proxy`: the
 proxy strips client credentials for root aliases and uses its own Xingchi key. Use only a

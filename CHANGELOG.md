@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.12.1 - 2026-12-01
+
+### Fixed
+
+- Xingchi Messages, token counting, and the Antigravity model catalog prefer `XINGCHI_ANTHROPIC_API_KEY` when configured. GPT, Responses, and other Xingchi routes keep using `XINGCHI_API_KEY`.
+- Shared-key setups continue to work without the new variable. Credentials supplied explicitly to native routes still take priority.
+
+### Upgrade notes
+
+If Xingchi issued a separate Claude key, add it to the private `.env` or the Windows user environment as `XINGCHI_ANTHROPIC_API_KEY`, leave `XINGCHI_API_KEY` unchanged, and restart the proxy.
+See the [client setup](docs/clients.md#xingchi-claude-in-opencode-omo-and-claude-code) and [release notes](docs/releases/v1.12.1.md).
+
 ## 1.12.0 - 2026-12-01
 
 ### Added

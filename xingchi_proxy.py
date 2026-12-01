@@ -23,7 +23,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from provider_routing import PROVIDER_LABELS
+from provider_routing import PROVIDER_LABELS, provider_fallback_keys
 from request_guard import XINGCHI_PREFIX, xingchi_upstream_path
 import xingchi_context
 
@@ -500,7 +500,7 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
         backend.STATS["requests_total"] += 1
         upstream_path = path_mapper(request.url.path)
         headers = backend._filter_headers(
-            dict(request.headers), fallback_keys=(provider.upper() + "_API_KEY",), agentrouter_compat=False,
+            dict(request.headers), fallback_keys=provider_fallback_keys(provider, request.url.path), agentrouter_compat=False,
         )
         if provider == "xingchi":
             headers = prepare_client_headers(headers)

@@ -21,7 +21,10 @@ class AnthropicRoutingTests(unittest.IsolatedAsyncioTestCase):
             patch.object(chat_proxy, "UPSTREAM", "https://primary.example"),
             patch.object(xingchi_proxy, "UPSTREAM", "https://xingchi.example"),
             patch.object(xingchi_proxy, "XINGCHI_SESSION_FILTER_MODE", 0),
-            patch.dict(os.environ, {"XINGCHI_API_KEY": "xingchi-key-fixture"}, clear=True),
+            patch.dict(os.environ, {
+                "XINGCHI_API_KEY": "xingchi-key-fixture",
+                "XINGCHI_ANTHROPIC_API_KEY": "anthropic-key-fixture",
+            }, clear=True),
         ):
             setting.start()
             self.addCleanup(setting.stop)
@@ -52,7 +55,7 @@ class AnthropicRoutingTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(request.url.host, "xingchi.example")
                         self.assertEqual(request.url.path, upstream_path)
                         self.assertEqual(request.url.params.get_list("beta"), ["true", "other"])
-                        self.assertEqual(request.headers["authorization"], "Bearer xingchi-key-fixture")
+                        self.assertEqual(request.headers["authorization"], "Bearer anthropic-key-fixture")
                         self.assertEqual(request.headers["anthropic-version"], "2023-06-01")
                         self.assertEqual(request.headers["anthropic-beta"], "fixture-beta")
                         for name in ("x-api-key", "x-proxy-token", "x-proxy-model-routing"):
@@ -75,9 +78,9 @@ class AnthropicRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_count_tokens_supports_both_aliases_and_keeps_unqualified_primary(self) -> None:
         cases = (
             ("/messages/count_tokens", "xingchi/antigravity/claude-test",
-             "https://xingchi.example/antigravity/v1/messages/count_tokens", "Bearer xingchi-key-fixture"),
+             "https://xingchi.example/antigravity/v1/messages/count_tokens", "Bearer anthropic-key-fixture"),
             ("/v1/messages/count_tokens", "xingchi/claude-test",
-             "https://xingchi.example/v1/messages/count_tokens", "Bearer xingchi-key-fixture"),
+             "https://xingchi.example/v1/messages/count_tokens", "Bearer anthropic-key-fixture"),
             ("/v1/messages/count_tokens", "claude-test",
              "https://primary.example/v1/messages/count_tokens", "Bearer unrelated-client-key"),
         )
@@ -101,6 +104,67 @@ class AnthropicRoutingTests(unittest.IsolatedAsyncioTestCase):
                             result = await client.post(local_path, headers=headers, json=payload)
                 self.assertEqual(result.status_code, 200, result.text)
                 self.assertEqual(result.json(), {"input_tokens": 7})
+
+    async def test_dedicated_key_does_not_replace_gpt_or_explicit_native_credentials(self) -> None:
+        requests: list[httpx.Request] = []
+
+        async def respond(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(200, json={})
+
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(respond)) as upstream,
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=chat_proxy.app), base_url="http://local") as client,
+        ):
+            with patch.object(proxy, "_SHARED_CLIENT", upstream):
+                local = {"x-proxy-token": "local-token"}
+                responses = (
+                    await client.post("/v1/responses", headers=local, json={"model": "xingchi/gpt-test"}),
+                    await client.get("/xingchi/v1/models", headers=local),
+                    await client.get("/xingchi/antigravity/v1/models", headers=local),
+                    await client.post("/xingchi/messages", headers=local, json={"model": "claude-test"}),
+                    await client.post("/xingchi/v1/messages", headers={**local, "x-api-key": "native-client-key"},
+                                      json={"model": "xingchi/antigravity/claude-test"}),
+                )
+        self.assertEqual([response.status_code for response in responses], [200] * 5)
+        self.assertEqual(
+            [(req.url.path, req.headers.get("authorization"), req.headers.get("x-api-key")) for req in requests],
+            [
+                ("/v1/responses", "Bearer xingchi-key-fixture", None),
+                ("/v1/models", "Bearer xingchi-key-fixture", None),
+                ("/antigravity/v1/models", "Bearer anthropic-key-fixture", None),
+                ("/v1/messages", "Bearer anthropic-key-fixture", None),
+                ("/antigravity/v1/messages", None, "native-client-key"),
+            ],
+        )
+
+    async def test_root_messages_accept_only_the_dedicated_key_or_the_legacy_shared_key(self) -> None:
+        requests: list[httpx.Request] = []
+
+        async def respond(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(200, json={"input_tokens": 1})
+
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(respond)) as upstream,
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=proxy.app), base_url="http://local") as client,
+        ):
+            with patch.object(proxy, "_SHARED_CLIENT", upstream):
+                for unset in ("XINGCHI_API_KEY", "XINGCHI_ANTHROPIC_API_KEY"):
+                    with self.subTest(unset=unset), patch.dict(os.environ, {unset: ""}):
+                        response = await client.post("/messages/count_tokens", headers=self.headers, json={
+                            "model": "xingchi/antigravity/claude-test",
+                            "messages": [{"role": "user", "content": "hello"}],
+                        })
+                        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            [request.headers.get("authorization") for request in requests],
+            ["Bearer anthropic-key-fixture", "Bearer xingchi-key-fixture"],
+        )
+
+    def test_dedicated_key_is_redacted_from_transport_diagnostics(self) -> None:
+        diagnostic = proxy.describe_exception(httpx.ReadError("rejected credential anthropic-key-fixture"))
+        self.assertEqual(diagnostic, "ReadError: rejected credential [redacted]")
 
     async def test_marked_root_messages_reject_unqualified_models_without_forwarding(self) -> None:
         upstream_requests: list[httpx.Request] = []

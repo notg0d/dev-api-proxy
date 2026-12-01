@@ -27,7 +27,8 @@ Configure client credentials separately or use proxy-side fallbacks for provider
 | `CODEX_GATEWAY_API_KEY` | Empty | First primary fallback key |
 | `AGENTROUTER_API_KEY` | Empty | Second primary fallback key |
 | `XINGCHI_UPSTREAM` | `https://api.xingchiapi.com` | Xingchi server; optional trailing `/v1` is normalized |
-| `XINGCHI_API_KEY` | Empty | Xingchi fallback only |
+| `XINGCHI_API_KEY` | Empty | Default Xingchi fallback, including Responses and Chat |
+| `XINGCHI_ANTHROPIC_API_KEY` | Empty | Preferred Xingchi fallback for Messages, token counts, and the Antigravity model catalog |
 | `XINGCHI_USER_AGENT` | Empty | Optional Xingchi-only `User-Agent` override; empty preserves the caller's value |
 | `FREEGG_UPSTREAM` | `https://freegg.app` | FreeGG server; optional trailing `/v1` is normalized |
 | `FREEGG_API_KEY` | Empty | FreeGG fallback only |
@@ -38,6 +39,11 @@ Configure client credentials separately or use proxy-side fallbacks for provider
 Native server settings must be HTTP(S) origins, with optional `/v1`.
 Credentials, query strings, fragments, and other path prefixes are rejected there.
 Keep API keys out of URLs.
+
+If Xingchi issued a separate Claude key, set `XINGCHI_ANTHROPIC_API_KEY` without replacing
+`XINGCHI_API_KEY`. Put it in the private `.env` or in the Windows user environment when
+starting through `start-proxy.ps1`. If it is unset, these routes use `XINGCHI_API_KEY`
+as before. Restart the worker to load the new key.
 
 If Xingchi returns `403 client_not_allowed`, set `XINGCHI_USER_AGENT` to the client identifier for your integration.
 For OpenCode, use a versioned identifier such as `XINGCHI_USER_AGENT=opencode/2.4.2`.

@@ -31,6 +31,10 @@ Without one, the relay uses its provider-specific variable:
 | `/freegg` | `FREEGG_API_KEY` | `https://freegg.app` |
 | `/exosai` | `EXOSAI_API_KEY` | `https://api.exosai.tech` |
 
+Xingchi Messages and token counts (standard and Antigravity), plus the Antigravity
+model catalog, prefer `XINGCHI_ANTHROPIC_API_KEY` when supplied. If it is unset,
+they use `XINGCHI_API_KEY`. Other Xingchi routes are unchanged.
+
 Primary routes preserve `Authorization` and otherwise try `CODEX_GATEWAY_API_KEY`, then `AGENTROUTER_API_KEY`.
 `OPENAI_API_KEY` is not a primary proxy fallback.
 Do not reuse an unrelated provider key.
