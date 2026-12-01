@@ -4,7 +4,7 @@
 It provides primary-upstream recovery and separate Xingchi, FreeGG, and ExosAI routes.
 The default primary upstream is AgentRouter. You can use another compatible server.
 
-**Current release: [v1.12.1](https://github.com/notg0d/dev-api-proxy/releases/tag/v1.12.1).**
+**Current release: [v1.12.2](https://github.com/notg0d/dev-api-proxy/releases/tag/v1.12.2).**
 Both proxy modes report this version in `/_health`.
 
 ## What it does
@@ -320,4 +320,4 @@ Wait for active requests to finish before stopping the proxy.
 Update a clean checkout, preserve `.env`, then restart the selected proxy mode.
 Restart ChatGPT desktop after changing its provider or catalog configuration.
 OpenCode watches configuration files; a config change alone does not require a service restart.
-See [v1.12.1 upgrade notes](CHANGELOG.md#1121---2026-12-01).
+See [v1.12.2 upgrade notes](CHANGELOG.md#1122---2026-12-01).

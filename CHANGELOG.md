@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.12.2 - 2026-12-01
+
+### Fixed
+
+- Xingchi's standard and Antigravity Messages and token-count routes no longer apply the proxy's User-Agent override or session filtering. They preserve the actual caller's client headers and native payload, apart from a requested provider-qualified model rewrite.
+- Documented how to use the real Claude Code runtime in OpenCode and OMO on the same combined listener as the other providers.
+
+### Upgrade notes
+
+Restart the proxy to load v1.12.2. On Claude Code-only accounts, use Claude Code or one of the documented runtime adapters instead of a raw Messages client. This release does not change Xingchi model eligibility or fix an upstream `503`.
+See the [client setup](docs/clients.md#claude-code-only-xingchi-keys) and [release notes](docs/releases/v1.12.2.md).
+
 ## 1.12.1 - 2026-12-01
 
 ### Fixed

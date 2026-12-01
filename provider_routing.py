@@ -6,14 +6,12 @@ import json
 import os
 from typing import Callable
 
-from request_guard import allowed_methods, xingchi_upstream_path
+from request_guard import XINGCHI_MESSAGES_UPSTREAM_PATHS, allowed_methods, xingchi_upstream_path
 
 
 PROVIDER_LABELS = {"xingchi": "Xingchi", "freegg": "FreeGG", "exosai": "ExosAI"}
 XINGCHI_ANTHROPIC_KEY_ENV = "XINGCHI_ANTHROPIC_API_KEY"
-_XINGCHI_ANTHROPIC_UPSTREAM_PATHS = frozenset({
-    "/v1/messages", "/v1/messages/count_tokens",
-    "/antigravity/v1/messages", "/antigravity/v1/messages/count_tokens",
+_XINGCHI_ANTHROPIC_UPSTREAM_PATHS = XINGCHI_MESSAGES_UPSTREAM_PATHS | frozenset({
     "/antigravity/models", "/antigravity/v1/models",
 })
 _RETIRED_PROVIDER_ALIASES = frozenset({"omniai", "moyuu"})

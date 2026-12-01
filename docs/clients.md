@@ -110,6 +110,65 @@ Point clients at the port of the updated worker; Responses mode uses `8788` by d
 See the [Claude Code gateway setup](https://code.claude.com/docs/en/llm-gateway-connect)
 and [model configuration](https://code.claude.com/docs/en/model-config) for picker details.
 
+### Claude Code-only Xingchi keys
+
+`本站 Claude 模型仅支持 Claude Code 客户端使用` means Xingchi requires the Claude Code
+client. The direct Anthropic adapters in the table above do not run Claude Code.
+Use Claude Code itself or a client adapter that runs the real Claude Code executable.
+Combined mode serves Claude Code, Responses, and Chat from the same port (`8789` by default).
+Xingchi can still restrict which integrations it accepts. The proxy does not manufacture
+client identity and does not rewrite the caller's User-Agent or session metadata on Xingchi Messages routes.
+
+- **OpenCode V2:** Use the built-in [`claude-agent` provider](https://opencode.ai/docs/claude-agent).
+  Add a model under `providers.claude-agent.models`, for example:
+
+  ```json
+  "xingchi-opus-5-5-medium": {
+    "name": "Xingchi Opus 5.5 Medium (Claude Code)",
+    "modelID": "xingchi/antigravity/claude-opus-5-5-medium",
+    "settings": {
+      "baseURL": "http://127.0.0.1:8789",
+      "authToken": "local-proxy"
+    },
+    "headers": { "X-Proxy-Model-Routing": "1" }
+  }
+  ```
+
+- **OMO:** Use the built-in `anthropic-subscription` provider with its Claude Agent SDK,
+  not a separate provider ID with the same API type. Add a model under
+  `providers.anthropic-subscription.models` in `~/.omo/agent/models.json`:
+
+  ```json
+  {
+    "id": "xingchi-opus-5-5-medium",
+    "name": "Xingchi Opus 5.5 Medium (Claude Code)",
+    "upstreamModelId": "xingchi/antigravity/claude-opus-5-5-medium",
+    "api": "claude-sdk-oauth",
+    "baseUrl": "http://127.0.0.1:8789",
+    "contextWindow": 200000,
+    "maxTokens": 32000,
+    "input": ["text", "image"]
+  }
+  ```
+
+  In a dedicated shell without other Claude authentication overrides, opt in to the
+  SDK's ambient connection for this session. The placeholder is not an Anthropic or Xingchi credential.
+
+  ```powershell
+  $env:ANTHROPIC_AUTH_TOKEN = 'local-proxy'
+  $env:ANTHROPIC_CUSTOM_HEADERS = 'X-Proxy-Model-Routing: 1'
+  $env:SENPI_CLAUDE_SDK_OAUTH_ENABLED = '1'
+  $env:SENPI_CLAUDE_SDK_OAUTH_TOKEN_INJECTION = 'ambient'
+  omo --provider anthropic-subscription --model xingchi-opus-5-5-medium --no-model-fallback
+  ```
+
+Keep `XINGCHI_ANTHROPIC_API_KEY` on the proxy. If local authentication is enabled, add
+`X-Proxy-Token` to the adapter's local headers without placing it in shared config.
+A client-only refusal from Xingchi remains an upstream policy decision, not proof
+that the adapter bypassed Claude Code. A catalog response does not prove inference
+is available; the proxy still returns an upstream `503` if the service remains
+unavailable after its existing retries.
+
 ## ChatGPT desktop and Codex
 
 The current ChatGPT desktop app uses the Codex backend.

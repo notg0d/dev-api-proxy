@@ -37,6 +37,42 @@ class AnthropicRoutingTests(unittest.IsolatedAsyncioTestCase):
             "anthropic-beta": "fixture-beta",
         }
 
+    async def test_native_xingchi_messages_keep_the_callers_identity_and_body(self) -> None:
+        requests: list[httpx.Request] = []
+
+        async def respond(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(200, json={})
+
+        body = b'{ "model": "claude-test", "metadata": {"session_id": "client-session"}, "messages": [] }'
+        headers = {
+            "x-proxy-token": "local-token",
+            "content-type": "application/json",
+            "user-agent": "original-anthropic-client/1",
+            "x-client-request-id": "original-request",
+        }
+        self.addCleanup(xingchi_proxy.reset_session_filter_state)
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(respond)) as upstream,
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=proxy.app), base_url="http://local") as client,
+        ):
+            with (
+                patch.object(proxy, "_SHARED_CLIENT", upstream),
+                patch.object(xingchi_proxy, "USER_AGENT", "responses-client/1"),
+                patch.object(xingchi_proxy, "XINGCHI_SESSION_FILTER_MODE", 2),
+            ):
+                for path in ("/xingchi/v1/messages", "/xingchi/antigravity/v1/messages/count_tokens"):
+                    response = await client.post(path + "?session_id=client-session", headers=headers, content=body)
+                    self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(requests), 2)
+        for request in requests:
+            with self.subTest(path=request.url.path):
+                self.assertEqual(request.headers["user-agent"], headers["user-agent"])
+                self.assertEqual(request.headers["x-client-request-id"], headers["x-client-request-id"])
+                self.assertNotIn("session_id", request.headers)
+                self.assertEqual(request.url.params["session_id"], "client-session")
+                self.assertEqual(request.content, body)
+
     async def test_messages_aliases_stream_to_the_selected_xingchi_endpoint(self) -> None:
         cases = (
             ("/messages", "xingchi/claude-test", "/v1/messages"),

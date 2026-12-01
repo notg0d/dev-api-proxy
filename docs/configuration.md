@@ -29,7 +29,7 @@ Configure client credentials separately or use proxy-side fallbacks for provider
 | `XINGCHI_UPSTREAM` | `https://api.xingchiapi.com` | Xingchi server; optional trailing `/v1` is normalized |
 | `XINGCHI_API_KEY` | Empty | Default Xingchi fallback, including Responses and Chat |
 | `XINGCHI_ANTHROPIC_API_KEY` | Empty | Preferred Xingchi fallback for Messages, token counts, and the Antigravity model catalog |
-| `XINGCHI_USER_AGENT` | Empty | Optional Xingchi-only `User-Agent` override; empty preserves the caller's value |
+| `XINGCHI_USER_AGENT` | Empty | Optional Xingchi `User-Agent` override outside Anthropic Messages; empty preserves the caller's value |
 | `FREEGG_UPSTREAM` | `https://freegg.app` | FreeGG server; optional trailing `/v1` is normalized |
 | `FREEGG_API_KEY` | Empty | FreeGG fallback only |
 | `EXOSAI_UPSTREAM` | `https://api.exosai.tech` | ExosAI API server; optional trailing `/v1` is normalized |
@@ -45,10 +45,11 @@ If Xingchi issued a separate Claude key, set `XINGCHI_ANTHROPIC_API_KEY` without
 starting through `start-proxy.ps1`. If it is unset, these routes use `XINGCHI_API_KEY`
 as before. Restart the worker to load the new key.
 
-If Xingchi returns `403 client_not_allowed`, set `XINGCHI_USER_AGENT` to the client identifier for your integration.
-For OpenCode, use a versioned identifier such as `XINGCHI_USER_AGENT=opencode/2.4.2`.
-The override applies to native Xingchi routes, converted Chat requests, and history summary requests.
-Primary and FreeGG requests keep their original client headers. Authentication and model permissions still apply.
+For Xingchi Responses and converted Chat requests, `XINGCHI_USER_AGENT` can identify
+the originating integration, for example a versioned OpenCode identifier.
+The override also applies to history summaries. Xingchi Messages and token counts
+(standard and Antigravity) keep the real caller's User-Agent and do not run session filtering.
+For a Claude Code-only key, see the [Claude Code client setup](clients.md#claude-code-only-xingchi-keys).
 Restart the proxy service after changing this setting so its workers inherit the new value.
 
 ## Listener and upload limits

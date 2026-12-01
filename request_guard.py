@@ -87,14 +87,17 @@ def _newapi_allowed_methods(path: str, prefix: str) -> frozenset[str]:
     return frozenset()
 
 
-XINGCHI_POST_PATHS = frozenset({
+XINGCHI_MESSAGES_UPSTREAM_PATHS = frozenset({
+    "/v1/messages", "/v1/messages/count_tokens",
+    "/antigravity/v1/messages", "/antigravity/v1/messages/count_tokens",
+})
+XINGCHI_POST_PATHS = XINGCHI_MESSAGES_UPSTREAM_PATHS | frozenset({
     "/v1/responses", "/v1/responses/compact", "/v1/responses/input_tokens",
-    "/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens",
+    "/v1/chat/completions",
     "/v1/embeddings", "/v1/images/generations", "/v1/images/edits",
     "/v1/images/generations/async", "/v1/images/edits/async",
     "/backend-api/codex/responses", "/backend-api/codex/responses/compact",
     "/backend-api/codex/responses/input_tokens",
-    "/antigravity/v1/messages", "/antigravity/v1/messages/count_tokens",
 })
 XINGCHI_GET_PATHS = frozenset({
     "/v1/models", "/v1/usage", "/v1/sub2api/billing", "/backend-api/codex/models",

@@ -107,7 +107,9 @@ Compatibility paths can be unavailable on a particular deployment.
 
 ## Xingchi session filtering
 
-`XINGCHI_SESSION_FILTER_MODE` controls filtering only on Xingchi requests:
+`XINGCHI_SESSION_FILTER_MODE` controls filtering only on Xingchi requests other than
+Anthropic Messages and token counts. Those endpoints preserve the caller's User-Agent,
+session metadata, and native request body apart from any provider-qualified model rewrite.
 
 | Mode | Behavior |
 | --- | --- |
@@ -171,9 +173,9 @@ Check `xingchi_context_strategy` in `/_health` to confirm that the worker uses `
 Manual `/responses/compact` requests remain unchanged. Modes `0` and `1` do not compact history.
 These settings do not increase provider quotas or remove token limits.
 
-For `403 client_not_allowed`, configure `XINGCHI_USER_AGENT` with a versioned client identifier, such as `opencode/2.4.2`.
-An empty value preserves the caller's header. The override also applies to summary requests and converted Chat.
-Other providers keep their original client identifiers. Provider authentication and model permissions still apply.
+On non-Messages Xingchi routes, `XINGCHI_USER_AGENT` can supply the originating
+client's identifier. An empty value preserves the caller's header. Converted Chat
+and summary requests still use this override; other providers do not.
 
 The behavior was informed by [XingChi-Session-Filter](https://github.com/nayumiDEV/XingChi-Session-Filter).
 The original project is GPL-3.0; its binaries are not bundled with this proxy.

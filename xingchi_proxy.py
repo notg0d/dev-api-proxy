@@ -24,7 +24,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from provider_routing import PROVIDER_LABELS, provider_fallback_keys
-from request_guard import XINGCHI_PREFIX, xingchi_upstream_path
+from request_guard import XINGCHI_MESSAGES_UPSTREAM_PATHS, XINGCHI_PREFIX, xingchi_upstream_path
 import xingchi_context
 
 
@@ -499,14 +499,16 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
     async def handle_xingchi(request: Request, path: str):
         backend.STATS["requests_total"] += 1
         upstream_path = path_mapper(request.url.path)
+        apply_xingchi_compat = provider == "xingchi" and upstream_path not in XINGCHI_MESSAGES_UPSTREAM_PATHS
+        rotate_session = apply_xingchi_compat and XINGCHI_SESSION_FILTER_MODE == 2
         headers = backend._filter_headers(
             dict(request.headers), fallback_keys=provider_fallback_keys(provider, request.url.path), agentrouter_compat=False,
         )
-        if provider == "xingchi":
+        if apply_xingchi_compat:
             headers = prepare_client_headers(headers)
         body = await request.body()
         params = request.query_params.multi_items()
-        if provider == "xingchi":
+        if apply_xingchi_compat:
             headers, body, params, filter_error = prepare_session_filtered_request(
                 headers, body, params, backend=backend, rotate_session=False,
             )
@@ -516,8 +518,7 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
         retries = 0
         recovery_deadline = None
         try:
-            if (provider == "xingchi" and XINGCHI_SESSION_FILTER_MODE == 2
-                    and request.method == "POST" and upstream_path.endswith("/responses")):
+            if rotate_session and request.method == "POST" and upstream_path.endswith("/responses"):
                 body, context_error = await xingchi_context.compact_request(
                     backend, request, url=(upstream() if upstream else UPSTREAM) + upstream_path,
                     headers=headers, body=body, params=params,
@@ -534,8 +535,7 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
                         backend.get_shared_client(), method=request.method, url=(upstream() if upstream else UPSTREAM) + upstream_path,
                         headers=headers, content=body, params=params,
                         stream=True, max_retries=1, request=request,
-                        **({"prepare_headers": lambda: filter_headers(headers, mode=2)}
-                           if provider == "xingchi" and XINGCHI_SESSION_FILTER_MODE == 2 else {}),
+                        **({"prepare_headers": lambda: filter_headers(headers, mode=2)} if rotate_session else {}),
                     )
                 except backend.RETRYABLE_TRANSPORT_ERRORS as exc:
                     if not retry_requests:
