@@ -56,6 +56,13 @@ It buffers SSE instead of relaying events incrementally.
 Primary forwarding collapses repeated query parameter names; native relays preserve them.
 Use `request_guard.py` rather than this summary to determine every permitted path.
 
+On `/messages`, `/v1/messages`, and their `count_tokens` subpaths, a provider-qualified `model`
+uses the selected provider's native relay instead of primary forwarding. Unqualified models
+keep the primary route. Use `xingchi/<model>` for Xingchi's standard API or
+`xingchi/antigravity/<model>` for its Antigravity compatibility API. The proxy removes the
+qualifier before forwarding and relays Anthropic SSE without Chat or Responses conversion.
+Unnamespaced requests use the selected provider's proxy-side key, not the caller's API key.
+
 Set `AGENTROUTER_UPSTREAM` to the server base **without `/v1`**.
 The proxy appends the required primary API path.
 

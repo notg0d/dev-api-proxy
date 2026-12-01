@@ -83,6 +83,31 @@ Use OpenCode's supported credential and service-environment controls, not direct
 
 References: [OpenCode providers](https://opencode.ai/docs/providers), [configuration](https://opencode.ai/docs/config), and [credential storage](https://opencode.ai/docs/cli/providers).
 
+## Xingchi Claude in OpenCode, OMO, and Claude Code
+
+Check `/xingchi/v1/models` for the standard catalog and `/xingchi/antigravity/v1/models`
+for the Antigravity catalog. A listed model does not guarantee inference access with your key.
+Use the exact provider ID, including any effort suffix. Do not substitute one Opus version for another.
+
+For the root Messages paths, configure `XINGCHI_API_KEY` on the proxy and restart its worker.
+Use `xingchi/<model>` for the standard endpoint or `xingchi/antigravity/<model>` for Antigravity.
+A client that requires an Anthropic credential can use the placeholder `local-proxy`: the
+proxy strips client credentials for root aliases and uses its own Xingchi key. Use only a
+loopback listener for this setup, and send `X-Proxy-Token` separately if local auth is enabled.
+
+| Client | Configuration and base URL | Model field |
+| --- | --- | --- |
+| OpenCode V2 | Add a separate `providers` entry with `package: "@opencode/ai/providers/anthropic-compatible"` and `settings.baseURL: "http://127.0.0.1:8789/v1"`. Set `settings.apiKey` to the loopback placeholder. | Set the model's `modelID` to the qualified ID; keep the picker key short. |
+| OMO | Add a separate provider in `~/.omo/agent/models.json` with `api: "anthropic-messages"` and `baseUrl: "http://127.0.0.1:8789"`. Set its `apiKey` to the placeholder. | Set each model's `upstreamModelId` to the qualified ID. |
+| Claude Code | Set `ANTHROPIC_BASE_URL` to `http://127.0.0.1:8789` and `ANTHROPIC_AUTH_TOKEN` to the placeholder in the `env` block of `~/.claude/settings.json`. | Add rows with qualified IDs to `modelPicker.options`, or pass a qualified ID to `claude --model`. |
+
+In all three clients, send `X-Proxy-Model-Routing: 1` so an undecodable body or an unqualified
+model fails locally instead of reaching the primary endpoint. Use provider `headers` in OpenCode and OMO, or
+`ANTHROPIC_CUSTOM_HEADERS: "X-Proxy-Model-Routing: 1"` in Claude Code's `env` block.
+Point clients at the port of the updated worker; Responses mode uses `8788` by default.
+See the [Claude Code gateway setup](https://code.claude.com/docs/en/llm-gateway-connect)
+and [model configuration](https://code.claude.com/docs/en/model-config) for picker details.
+
 ## ChatGPT desktop and Codex
 
 The current ChatGPT desktop app uses the Codex backend.

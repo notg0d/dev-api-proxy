@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.12.0 - 2026-12-01
+
+### Added
+
+- Provider-qualified Anthropic routing on root `/messages`, `/v1/messages`, and their `count_tokens` subpaths in both proxy modes. Token counting requires support from the selected provider.
+- `xingchi/<model>` selects the standard Xingchi endpoint; `xingchi/antigravity/<model>` selects Antigravity explicitly. Messages SSE remains native.
+- Setup instructions for OpenCode, OMO, and Claude Code.
+
+### Behavior
+
+Root aliases use the selected provider's proxy-side key. With `X-Proxy-Model-Routing: 1`, undecodable requests or those without a supported provider-qualified model fail locally. Unmarked unqualified requests keep the primary route.
+
+### Upgrade notes
+
+Restart the proxy to load v1.12.0. Set `XINGCHI_API_KEY` on the proxy and use the exact catalog ID for the desired endpoint.
+See the [client setup](docs/clients.md#xingchi-claude-in-opencode-omo-and-claude-code) and [release notes](docs/releases/v1.12.0.md). Catalog listings and mock routing tests do not establish live model access.
+
 ## 1.11.0 - 2026-11-28
 
 ### Added

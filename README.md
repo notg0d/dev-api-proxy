@@ -4,7 +4,7 @@
 It provides primary-upstream recovery and separate Xingchi, FreeGG, and ExosAI routes.
 The default primary upstream is AgentRouter. You can use another compatible server.
 
-**Current release: [v1.11.0](https://github.com/notg0d/dev-api-proxy/releases/tag/v1.11.0).**
+**Current release: [v1.12.0](https://github.com/notg0d/dev-api-proxy/releases/tag/v1.12.0).**
 Both proxy modes report this version in `/_health`.
 
 ## What it does
@@ -102,6 +102,8 @@ For Anthropic and Gemini clients, see [protocol-specific URLs](docs/providers.md
 Xingchi has isolated Responses, Anthropic, Gemini, discovery, image, Codex-compatibility, and Antigravity routes.
 Its Chat Completions requests are converted to Responses.
 The default preserves native session headers and metadata.
+Use `xingchi/<model>` or `xingchi/antigravity/<model>` on the root Anthropic Messages and token-count routes.
+See [Xingchi Claude client setup](docs/clients.md#xingchi-claude-in-opencode-omo-and-claude-code).
 
 Set `XINGCHI_SESSION_FILTER_MODE` to:
 
@@ -316,4 +318,4 @@ Wait for active requests to finish before stopping the proxy.
 Update a clean checkout, preserve `.env`, then restart the selected proxy mode.
 Restart ChatGPT desktop after changing its provider or catalog configuration.
 OpenCode watches configuration files; a config change alone does not require a service restart.
-See [v1.11.0 upgrade notes](CHANGELOG.md#1110---2026-11-28).
+See [v1.12.0 upgrade notes](CHANGELOG.md#1120---2026-12-01).
