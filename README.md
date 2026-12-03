@@ -123,6 +123,8 @@ For Anthropic and Gemini clients, see [protocol-specific URLs](docs/providers.md
 Xingchi has isolated Responses, Anthropic, Gemini, discovery, image, Codex-compatibility, and Antigravity routes.
 Its Chat Completions requests are converted to Responses.
 The default preserves native session headers and metadata.
+Use `xingchi/<model>` or `xingchi/antigravity/<model>` on the root Anthropic Messages and token-count routes.
+See [Xingchi Claude client setup](docs/clients.md#xingchi-claude-in-opencode-omo-and-claude-code).
 
 Set `XINGCHI_SESSION_FILTER_MODE` to:
 
