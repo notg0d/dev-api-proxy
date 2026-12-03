@@ -5,22 +5,21 @@
     Usage:
       .\uninstall-autostart.ps1
       .\uninstall-autostart.ps1 -Mode combined
-      .\uninstall-autostart.ps1 -TaskName AgentRouterCodexProxy -Port 8788
+      .\uninstall-autostart.ps1 -Mode responses -TaskName AgentRouterCodexProxy -Port 8789
       .\uninstall-autostart.ps1 -KeepRunning     # unregister but leave it up
 #>
 
 [CmdletBinding()]
 param(
     [string]$TaskName = 'AgentRouterCodexProxy',
-    [int]$Port = 8788,
+    [int]$Port = 8789,
     [ValidateSet('responses', 'combined')]
-    [string]$Mode = 'responses',
+    [string]$Mode = 'combined',
     [switch]$KeepRunning
 )
 
 $ErrorActionPreference = 'Stop'
 if ($Mode -eq 'combined') {
-    if (-not $PSBoundParameters.ContainsKey('Port')) { $Port = 8789 }
     if (-not $PSBoundParameters.ContainsKey('TaskName')) { $TaskName = 'AgentRouterCombinedProxy' }
 }
 
@@ -53,7 +52,8 @@ try {
     $required = if ($Mode -eq 'combined') { @('responses', 'chat.completions') } else { @('responses') }
     $missing = @($required | Where-Object { $_ -notin $h.supported_apis })
     if ($h.proxy -in @('dev-api-proxy', 'agentrouter-codex-proxy', 'agentrouter-chat-proxy', 'agentrouter-llm-proxy', 'agentrouter-proxy') -and
-        $h.status -eq 'ok' -and $h.listen -eq "127.0.0.1:$Port" -and $missing.Count -eq 0) { $isOurs = $true }
+        $h.status -eq 'ok' -and $h.listen -eq "127.0.0.1:$Port" -and $missing.Count -eq 0 -and
+        ($Mode -eq 'combined' -or 'chat.completions' -notin $h.supported_apis)) { $isOurs = $true }
 } catch { }
 
 $ownerPids = @($conns | Select-Object -ExpandProperty OwningProcess -Unique)

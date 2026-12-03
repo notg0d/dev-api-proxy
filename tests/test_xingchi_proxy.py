@@ -57,10 +57,10 @@ class XingchiRouteTests(unittest.TestCase):
         with patch.object(xingchi_proxy, "XINGCHI_SESSION_FILTER_MODE", 2), redirect_stdout(output):
             proxy.print_startup_summary(primary_upstream="https://primary.example")
         status = output.getvalue()
-        self.assertIn("https://primary.example | /v1", status)
-        self.assertIn("https://api.xingchiapi.com | /xingchi/v1", status)
-        self.assertIn("https://freegg.app | /freegg/v1", status)
-        self.assertIn("session rotation every 88 requests (mode 2)", status)
+        self.assertRegex(status, r"Primary +/v1 +client(?:/fallback)? +https://primary\.example\n")
+        self.assertRegex(status, r"Xingchi +/xingchi/v1 +client(?:/fallback)? +https://api\.xingchiapi\.com\n")
+        self.assertRegex(status, r"FreeGG +/freegg/v1 +client(?:/fallback)? +https://freegg\.app\n")
+        self.assertRegex(status, r"\n +session rotation every 88 requests \(mode 2\)\n")
 
     def test_session_filter_status_describes_each_mode(self):
         self.assertEqual(xingchi_proxy.session_filter_status(0), "disabled (mode 0)")

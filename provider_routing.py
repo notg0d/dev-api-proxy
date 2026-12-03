@@ -6,12 +6,20 @@ import json
 import os
 from typing import Callable
 
-from request_guard import allowed_methods
+from request_guard import XINGCHI_MESSAGES_UPSTREAM_PATHS, allowed_methods, xingchi_upstream_path
+from request_telemetry import route_request
 
 
 PROVIDER_LABELS = {"xingchi": "Xingchi", "freegg": "FreeGG", "exosai": "ExosAI"}
+XINGCHI_ANTHROPIC_KEY_ENV = "XINGCHI_ANTHROPIC_API_KEY"
+_XINGCHI_ANTHROPIC_UPSTREAM_PATHS = XINGCHI_MESSAGES_UPSTREAM_PATHS | frozenset({
+    "/antigravity/models", "/antigravity/v1/models",
+})
 _RETIRED_PROVIDER_ALIASES = frozenset({"omniai", "moyuu"})
-MODEL_ROUTING_PATHS = frozenset({
+_ANTHROPIC_ROUTING_PATHS = frozenset({
+    "/v1/messages", "/messages", "/v1/messages/count_tokens", "/messages/count_tokens",
+})
+MODEL_ROUTING_PATHS = _ANTHROPIC_ROUTING_PATHS | frozenset({
     "/v1/responses", "/responses", "/v1/responses/compact", "/responses/compact",
     "/v1/responses/input_tokens", "/responses/input_tokens",
     "/v1/chat/completions", "/chat/completions",
@@ -36,6 +44,14 @@ def split_model_alias(model: str) -> tuple[str, str] | None:
     if not upstream_model.strip() or any(ord(char) < 32 for char in upstream_model):
         raise ValueError("A provider-qualified model ID must include an upstream model name")
     return provider, upstream_model
+
+
+def provider_fallback_keys(provider: str, path: str) -> tuple[str, ...]:
+    """Return the credential variables in priority order for a local native path."""
+    provider_key = provider.upper() + "_API_KEY"
+    if provider == "xingchi" and xingchi_upstream_path(path) in _XINGCHI_ANTHROPIC_UPSTREAM_PATHS:
+        return XINGCHI_ANTHROPIC_KEY_ENV, provider_key
+    return (provider_key,)
 
 
 class ProviderModelRouter:
@@ -97,6 +113,8 @@ class ProviderModelRouter:
 
         headers = scope.get("headers", ())
         routing_required = any(name.lower() == b"x-proxy-model-routing" and value == b"1" for name, value in headers)
+        is_anthropic = relative_path in _ANTHROPIC_ROUTING_PATHS
+        preserve_opaque = not routing_required and (inbound_provider is not None or is_anthropic)
         encoding = next((value.decode("ascii", errors="replace") for name, value in headers
                          if name.lower() == b"content-encoding"), "identity")
         encodings = [part.strip().lower() for part in encoding.split(",")]
@@ -108,8 +126,8 @@ class ProviderModelRouter:
             decoded = _decompress_body(body, encodings, self.max_body_bytes())
             payload = json.loads(decoded)
         except (ValueError, UnicodeDecodeError) as exc:
-            if inbound_provider is not None and not routing_required:
-                payload = None  # Opaque native requests retain their original relay behavior.
+            if preserve_opaque:
+                payload = None  # Unmarked passthrough requests retain their original behavior.
             elif encoding not in ("", "identity") or routing_required:
                 status = 413 if "body limit" in str(exc) else 400
                 await reject(status, "invalid_request_body", "Cannot decode JSON for provider-model routing")
@@ -117,13 +135,14 @@ class ProviderModelRouter:
             else:
                 payload = None  # Preserve the original route's JSON validation.
         except Exception:
-            if inbound_provider is not None and not routing_required:
+            if preserve_opaque:
                 payload = None
             else:
                 await reject(400, "invalid_request_body", "Cannot decode JSON for provider-model routing")
                 return
 
         if isinstance(payload, dict) and isinstance(payload.get("model"), str):
+            route_request(model=payload["model"])
             if is_retired_model_alias(payload["model"]):
                 await reject(400, "unsupported_provider", "This provider is no longer supported; choose a supported provider")
                 return
@@ -135,15 +154,22 @@ class ProviderModelRouter:
             if alias is not None:
                 provider, upstream_model = alias
                 path = "/" + provider + relative_path
+                if provider == "xingchi" and is_anthropic and upstream_model.startswith("antigravity/"):
+                    upstream_model = upstream_model.removeprefix("antigravity/")
+                    if not upstream_model.strip():
+                        await reject(400, "invalid_model_alias", "An Antigravity model alias must include an upstream model name")
+                        return
+                    path = "/xingchi/antigravity/v1" + relative_path.removeprefix("/v1")
+                route_request(provider=provider, model=upstream_model, routed=path if path != scope["path"] else "")
                 if scope["method"] not in allowed_methods(path):
                     await reject(400, "unsupported_provider_route", "This provider does not support the selected API route")
                     return
-                key_name = provider.upper() + "_API_KEY"
+                key_names = provider_fallback_keys(provider, path)
                 use_client_auth = provider == inbound_provider and any(
                     name.lower() in _PROVIDER_AUTH_HEADERS and value.strip() for name, value in headers
                 )
-                if not use_client_auth and not os.environ.get(key_name):
-                    await reject(400, "provider_api_key_missing", f"Configure {key_name} on the proxy to use {PROVIDER_LABELS[provider]} models")
+                if not use_client_auth and not any(os.environ.get(name) for name in key_names):
+                    await reject(400, "provider_api_key_missing", f"Configure {' or '.join(key_names)} on the proxy to use {PROVIDER_LABELS[provider]} models")
                     return
                 payload["model"] = upstream_model
                 body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -161,6 +187,10 @@ class ProviderModelRouter:
                     if name.lower() not in removed_credentials
                     and name.lower() not in (b"content-length", b"content-encoding", b"content-type")
                 ] + [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
+
+        if is_anthropic and routing_required and inbound_provider is None and next_scope is scope:
+            await reject(400, "provider_qualified_model_required", "This request requires a provider-qualified model ID")
+            return
 
         # A long stream must not retain an extra decoded copy of the history.
         del decoded, payload

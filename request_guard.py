@@ -9,6 +9,8 @@ import re
 import time
 from typing import Callable
 
+from request_telemetry import REQUEST_ID_HEADER, RequestTrace, current, route_label
+
 
 # Only these API routes may reach generic upstream forwarding. Model requests
 # handled locally still pass through the same method/auth/upload checks.
@@ -87,14 +89,17 @@ def _newapi_allowed_methods(path: str, prefix: str) -> frozenset[str]:
     return frozenset()
 
 
-XINGCHI_POST_PATHS = frozenset({
+XINGCHI_MESSAGES_UPSTREAM_PATHS = frozenset({
+    "/v1/messages", "/v1/messages/count_tokens",
+    "/antigravity/v1/messages", "/antigravity/v1/messages/count_tokens",
+})
+XINGCHI_POST_PATHS = XINGCHI_MESSAGES_UPSTREAM_PATHS | frozenset({
     "/v1/responses", "/v1/responses/compact", "/v1/responses/input_tokens",
-    "/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens",
+    "/v1/chat/completions",
     "/v1/embeddings", "/v1/images/generations", "/v1/images/edits",
     "/v1/images/generations/async", "/v1/images/edits/async",
     "/backend-api/codex/responses", "/backend-api/codex/responses/compact",
     "/backend-api/codex/responses/input_tokens",
-    "/antigravity/v1/messages", "/antigravity/v1/messages/count_tokens",
 })
 XINGCHI_GET_PATHS = frozenset({
     "/v1/models", "/v1/usage", "/v1/sub2api/billing", "/backend-api/codex/models",
@@ -182,19 +187,78 @@ class ProxyRequestGuard:
 
     def __init__(
         self, app, *, token: Callable[[], str], max_body_bytes: Callable[[], int],
-        upload_timeout_s: Callable[[], float], stats: dict,
+        upload_timeout_s: Callable[[], float], stats: dict, provider_outcomes: dict | None = None,
     ):
         self.app = app
         self.token = token
         self.max_body_bytes = max_body_bytes
         self.upload_timeout_s = upload_timeout_s
         self.stats = stats
+        self.provider_outcomes = provider_outcomes
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        path = scope.get("path", "")
+        methods = allowed_methods(path)
+        if path in ("/_health", "/_stats"):
+            await self._handle_request(scope, receive, send, methods)
+            return
+        provider = (next((prefix[1:] for prefix in (XINGCHI_PREFIX, FREEGG_PREFIX, EXOSAI_PREFIX)
+                          if path.startswith(prefix + "/")), "primary") if methods else "local")
+        method = scope.get("method")
+        trace = RequestTrace(method if method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"} else "OTHER",
+                             route_label(path) if methods else "/<unmatched>", provider)
+        token = current.set(trace)
+        self.stats["http_requests_total"] = self.stats.get("http_requests_total", 0) + 1
+        self.stats["http_requests_active"] = self.stats.get("http_requests_active", 0) + 1
+        failed = raised = cancelled = False
 
+        async def measured_receive():
+            message = await receive()
+            if message["type"] == "http.disconnect" and not trace.complete:
+                trace.disconnected = True
+            return message
+
+        async def measured_send(message):
+            nonlocal failed
+            if message["type"] == "http.response.start":
+                failed = message["status"] >= 400
+                headers = [(name, value) for name, value in message.get("headers", ())
+                           if name.lower() != REQUEST_ID_HEADER]
+                trace.observe_headers(message["status"], headers)
+                message = {**message, "headers": [*headers, (REQUEST_ID_HEADER, trace.request_id.encode("ascii"))]}
+            try:
+                await send(message)
+            except OSError:
+                trace.disconnected = True
+                raise
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                trace.complete = True
+                trace.observe_body(message.get("body", b""))
+
+        try:
+            await self._handle_request(scope, measured_receive, measured_send, methods)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        except Exception:
+            failed = raised = True
+            raise
+        finally:
+            self.stats["http_requests_active"] -= 1
+            if failed:
+                self.stats["http_errors_total"] = self.stats.get("http_errors_total", 0) + 1
+            try:
+                outcome = trace.finish(raised=raised, cancelled=cancelled)
+                if self.provider_outcomes is not None:
+                    counts = self.provider_outcomes.setdefault(trace.provider, {})
+                    counts[outcome] = counts.get(outcome, 0) + 1
+            finally:
+                current.reset(token)
+
+    async def _handle_request(self, scope, receive, send, methods):
         async def reject(status: int, code: str, message: str, extra_headers=()):
             self.stats["requests_rejected_total"] += 1
             body = json.dumps({"error": {
@@ -208,7 +272,6 @@ class ProxyRequestGuard:
             await send({"type": "http.response.body", "body": body})
 
         path = scope.get("path", "")
-        methods = allowed_methods(path)
         if not methods:
             await reject(404, "not_found", "This proxy does not forward this API route")
             return

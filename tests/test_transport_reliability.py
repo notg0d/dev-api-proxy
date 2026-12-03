@@ -167,6 +167,8 @@ class DisconnectTests(unittest.IsolatedAsyncioTestCase):
                         with self.assertLogs(level="INFO") as logs:
                             await asyncio.wait_for(task, timeout=2)
                         self.assertIn("[Client Disconnected]", "\n".join(logs.output))
+                        self.assertIn("[primary cancelled]", "\n".join(logs.output))
+                        self.assertIn("reason=client_disconnected", "\n".join(logs.output))
                         self.assertNotIn("[Attempt Exception]", "\n".join(logs.output))
                         self.assertNotIn("Retrying", "\n".join(logs.output))
                         self.assertEqual(sent[0]["status"], 499)
@@ -284,12 +286,12 @@ class DisconnectTests(unittest.IsolatedAsyncioTestCase):
         response = httpx.Response(200, stream=stream)
         queue = asyncio.Queue(maxsize=1)
         await queue.put(b"full")
-        producer = asyncio.create_task(queue.put(b"blocked"))
+        producer = proxy._UpstreamTask(lambda: queue.put(b"blocked"))
         with anyio.CancelScope() as scope:
             scope.cancel()
             await proxy._close_sse_producer(response, producer)
-        self.assertTrue(producer.done())
-        self.assertTrue(producer.cancelled())
+        self.assertTrue(producer.task.done())
+        self.assertTrue(producer.task.cancelled())
         self.assertTrue(stream.closed)
 
     async def test_anyio_scope_cancellation_joins_an_upstream_operation(self):
@@ -305,8 +307,9 @@ class DisconnectTests(unittest.IsolatedAsyncioTestCase):
             try:
                 await asyncio.Event().wait()
             finally:
-                await asyncio.sleep(0)
-                cancelled.set()
+                with anyio.CancelScope(shield=True):
+                    await asyncio.sleep(0)
+                    cancelled.set()
 
         async def cancel_when_started(scope):
             await started.wait()
@@ -325,7 +328,7 @@ class DisconnectTests(unittest.IsolatedAsyncioTestCase):
                 response = httpx.Response(200, stream=stream)
                 queue = asyncio.Queue(maxsize=1)
                 await queue.put(b'data: {"type":"response.output_text.delta","delta":"partial"}\n\n')
-                producer = asyncio.create_task(queue.put(b"blocked"))
+                producer = proxy._UpstreamTask(lambda: queue.put(b"blocked"))
                 kwargs = {"model": "gpt-6.1-sol"} if generator == chat_proxy._translate_responses_stream else {}
                 iterator = generator(response, primed_chunks=[], remainder=b"", queue=queue, producer_task=producer, producer_exc=[], **kwargs)
                 downstream = proxy._UpstreamStreamingResponse(iterator, upstream_response=response, producer_task=producer)
@@ -342,14 +345,14 @@ class DisconnectTests(unittest.IsolatedAsyncioTestCase):
 
                 await asyncio.wait_for(downstream({"type": "http"}, receive, send), timeout=2)
                 self.assertTrue(stream.closed)
-                self.assertTrue(producer.done())
+                self.assertTrue(producer.task.done())
 
     async def test_send_failure_before_first_chunk_closes_unstarted_iterator_and_producer(self):
         stream = StalledStream()
         response = httpx.Response(200, stream=stream)
         queue = asyncio.Queue(maxsize=1)
         await queue.put(b"full")
-        producer = asyncio.create_task(queue.put(b"blocked"))
+        producer = proxy._UpstreamTask(lambda: queue.put(b"blocked"))
         iterator = proxy._stream_generator(response, queue=queue, producer_task=producer)
         downstream = proxy._UpstreamStreamingResponse(iterator, upstream_response=response, producer_task=producer)
 
@@ -362,14 +365,14 @@ class DisconnectTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Exception):
             await downstream({"type": "http"}, receive, send)
         self.assertTrue(stream.closed)
-        self.assertTrue(producer.done())
+        self.assertTrue(producer.task.done())
 
     async def test_send_failure_after_chunk_preserves_failure_and_closes_upstream(self):
         stream = StalledStream()
         response = httpx.Response(200, stream=stream)
         queue = asyncio.Queue(maxsize=1)
         await queue.put(b'data: {"type":"response.output_text.delta","delta":"partial"}\n\n')
-        producer = asyncio.create_task(queue.put(b"blocked"))
+        producer = proxy._UpstreamTask(lambda: queue.put(b"blocked"))
         iterator = proxy._stream_generator(response, queue=queue, producer_task=producer)
         downstream = proxy._UpstreamStreamingResponse(iterator, upstream_response=response, producer_task=producer)
         sent = []
@@ -391,7 +394,7 @@ class DisconnectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(error), "downstream write failed")
         self.assertIn(b"partial", sent[1]["body"])
         self.assertTrue(stream.closed)
-        self.assertTrue(producer.done())
+        self.assertTrue(producer.task.done())
 
     async def test_cleanup_error_does_not_replace_original_read_failure(self):
         class FailingStream(httpx.AsyncByteStream):
@@ -412,6 +415,32 @@ class DisconnectTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TraceRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pool_timeout_is_local_backpressure_on_every_forwarding_path(self):
+        responses_body = {"model": "fixture", "input": "hi"}
+        chat_body = {"model": "fixture", "messages": [{"role": "user", "content": "hi"}]}
+        calls = []
+
+        def respond(request):
+            calls.append(request.url.path)
+            raise httpx.PoolTimeout("fixture")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as upstream:
+            with patch.object(proxy, "_SHARED_CLIENT", upstream), patch.object(proxy, "PROXY_AUTH_TOKEN", ""):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=chat_proxy.app), base_url="http://local") as local:
+                    for path, body in (
+                        ("/v1/responses", responses_body), ("/v1/chat/completions", chat_body),
+                        ("/v1/embeddings", responses_body), ("/xingchi/v1/responses", responses_body),
+                        ("/xingchi/v1/chat/completions", chat_body), ("/freegg/v1/responses", responses_body),
+                        ("/exosai/v1/chat/completions", chat_body),
+                    ):
+                        with self.subTest(path=path):
+                            before = len(calls)
+                            result = await local.post(path, json=body)
+                            self.assertEqual(result.status_code, 503)
+                            self.assertEqual(result.json()["error"]["code"], "proxy_upstream_pool_busy")
+                            self.assertEqual(result.headers["retry-after"], "1")
+                            self.assertEqual(len(calls), before + 1)
+
     async def test_causes_survive_cleanup_in_header_precommit_and_partial_failures(self):
         for endpoint in ("/v1/responses", "/v1/chat/completions"):
             for phase in ("headers", "precommit", "partial"):
@@ -484,21 +513,27 @@ class LoopbackFaultTests(unittest.IsolatedAsyncioTestCase):
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def start(self, handler):
+    async def start(self, handler, *, keep_alive=False):
         async def accept(reader, writer):
             task = asyncio.current_task()
             self.handlers.add(task)
             self.writers.add(writer)
             try:
-                headers = await reader.readuntil(b"\r\n\r\n")
-                length = 0
-                for line in headers.split(b"\r\n")[1:]:
-                    if line.lower().startswith(b"content-length:"):
-                        length = int(line.split(b":", 1)[1])
-                if length:
-                    await reader.readexactly(length)
-                path = headers.split(b" ", 2)[1]
-                await handler(path, reader, writer)
+                while True:
+                    try:
+                        headers = await reader.readuntil(b"\r\n\r\n")
+                        length = 0
+                        for line in headers.split(b"\r\n")[1:]:
+                            if line.lower().startswith(b"content-length:"):
+                                length = int(line.split(b":", 1)[1])
+                        if length:
+                            await reader.readexactly(length)
+                    except (asyncio.IncompleteReadError, ConnectionResetError):
+                        break
+                    path = headers.split(b" ", 2)[1]
+                    await handler(path, reader, writer)
+                    if not keep_alive:
+                        break
             finally:
                 writer.close()
                 try:
@@ -517,9 +552,94 @@ class LoopbackFaultTests(unittest.IsolatedAsyncioTestCase):
         writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + str(length).encode() + b"\r\n\r\n" + body)
         await writer.drain()
 
-    def client(self, max_connections=1):
+    def client(self, max_connections=1, pool_timeout=2):
         # Test traffic stays on loopback regardless of system proxy variables.
-        return httpx.AsyncClient(trust_env=False, timeout=2, limits=httpx.Limits(max_connections=max_connections))
+        return httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(2, pool=pool_timeout),
+                                 limits=httpx.Limits(max_connections=max_connections))
+
+    async def test_terminal_frame_does_not_cancel_httpcore_eof_cleanup(self):
+        first = b'data: {"type":"response.output_text.delta","delta":"pool-probe"}\n\n'
+        terminal = b'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n'
+        forwarded_first = asyncio.Event()
+        hits = []
+
+        async def handler(path, reader, writer):
+            hits.append(path)
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: "
+                         + str(len(first) + len(terminal)).encode() + b"\r\n\r\n" + first)
+            await writer.drain()
+            # Deliver the terminal frame only after the proxy has committed and
+            # entered its live-stream loop. The upstream socket stays open.
+            await forwarded_first.wait()
+            writer.write(terminal)
+            await writer.drain()
+
+        async def observed_app(scope, receive, send):
+            async def observe(message):
+                await send(message)
+                if b"pool-probe" in message.get("body", b""):
+                    forwarded_first.set()
+
+            await chat_proxy.app(scope, receive, observe)
+
+        url = await self.start(handler, keep_alive=True)
+        proxy.reset_rate_limit_state()
+        async with self.client(pool_timeout=0.1) as upstream:
+            with patch.multiple(proxy, UPSTREAM=url, _SHARED_CLIENT=upstream, PROXY_AUTH_TOKEN="", MAX_TRANSIENT_RETRIES=0):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=observed_app), base_url="http://local") as local:
+                    for path, body in (
+                        ("/v1/responses", {"input": "hi"}),
+                        ("/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]}),
+                        ("/v1/responses", {"input": "hi again"}),
+                    ):
+                        with self.subTest(path=path):
+                            forwarded_first.clear()
+                            result = await asyncio.wait_for(local.post(path, json={**body, "stream": True, "model": "fixture"}), 3)
+                            self.assertEqual(result.status_code, 200)
+                            self.assertIn("pool-probe", result.text)
+                            self.assertIn("[DONE]" if "chat" in path else "response.completed", result.text)
+                            self.assertFalse(upstream.is_closed)
+        self.assertEqual(hits, [b"/v1/responses"] * 3)
+
+    async def test_saturated_pool_fails_locally_once_and_recovers_without_reset(self):
+        hits = []
+
+        async def handler(path, reader, writer):
+            hits.append(path)
+            if path == b"/held":
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n")
+                await writer.drain()
+                await reader.read()  # The open response occupies the only slot.
+            else:
+                await self.reply(writer)
+
+        url = await self.start(handler)
+        proxy.reset_rate_limit_state()
+        async with self.client(pool_timeout=0.05) as upstream:
+            with patch.multiple(proxy, UPSTREAM=url, _SHARED_CLIENT=upstream, PROXY_AUTH_TOKEN="", MAX_TRANSIENT_RETRIES=6):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=proxy.app), base_url="http://local") as local:
+                    held = await upstream.send(upstream.build_request("GET", url + "/held"), stream=True)
+                    payload = {"model": "fixture", "input": "hi"}
+                    counters = {name: proxy.STATS[name] for name in (
+                        "upstream_pool_timeouts_total", "upstream_retries_total", "rate_limits_caught",
+                    )}
+                    try:
+                        with self.assertLogs(proxy.logger, level="WARNING") as logs:
+                            busy = await asyncio.wait_for(local.post("/v1/responses", json=payload), 2)
+                        self.assertEqual(busy.status_code, 503)
+                        self.assertEqual(busy.json()["error"]["code"], "proxy_upstream_pool_busy")
+                        self.assertIn("phase=pool_acquire", "\n".join(logs.output))
+                        self.assertEqual(hits, [b"/held"])
+                        self.assertFalse(held.is_closed)
+                    finally:
+                        await held.aclose()
+                    restored = await local.post("/v1/responses", json=payload)
+                    self.assertEqual(restored.status_code, 200)
+                    self.assertFalse(upstream.is_closed)
+                    self.assertEqual(hits, [b"/held", b"/v1/responses"])
+                    self.assertEqual(proxy.STATS["upstream_pool_timeouts_total"], counters["upstream_pool_timeouts_total"] + 1)
+                    for name in ("upstream_retries_total", "rate_limits_caught"):
+                        self.assertEqual(proxy.STATS[name], counters[name])
 
     async def test_disconnect_before_headers_retries_once_with_the_same_client(self):
         calls = []

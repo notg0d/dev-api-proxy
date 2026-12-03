@@ -6,9 +6,11 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from collections import OrderedDict
 
+import httpx
 from fastapi.responses import JSONResponse
 
 
@@ -26,6 +28,8 @@ if COMPACTION_STRATEGY not in ("model", "local"):
     raise ValueError("XINGCHI_CONTEXT_COMPACTION must be model or local")
 _SUMMARY_CACHE: OrderedDict[str, tuple[float, str]] = OrderedDict()
 _EXTERNAL_CALLS = frozenset({"function_call", "custom_tool_call", "computer_call", "tool_search_call"})
+_CODEX_AGENT_PREFACE = re.compile(r"Message Type: MESSAGE\nTask name: [^\r\n]+\nSender: [^\r\n]+\nPayload:\n")
+_PROSE_WORDS = re.compile(r"\b[^\W\d_]{2,}(?: +[^\W\d_]{2,}){2}\b")
 _SUMMARY_INSTRUCTIONS = (
     "Summarize the preceding conversation for another model to continue the same task. "
     "Do not carry out the task or call tools. Preserve the user's goal, constraints, decisions, "
@@ -38,6 +42,35 @@ _SUMMARY_INSTRUCTIONS = (
 
 def reset_context_state() -> None:
     _SUMMARY_CACHE.clear()
+
+
+def _repair_desktop_agent_messages(items: list) -> int:
+    """Restore the text type for unmistakably plaintext Codex collaboration messages."""
+    repaired = 0
+    for item in items:
+        if not isinstance(item, dict) or item.get("type") != "agent_message":
+            continue
+        parts = item.get("content")
+        if not isinstance(parts, list) or len(parts) != 2:
+            continue
+        preface, payload = parts
+        if not isinstance(preface, dict) or preface.get("type") != "input_text":
+            continue
+        header = preface.get("text")
+        if not isinstance(header, str) or not _CODEX_AGENT_PREFACE.fullmatch(header):
+            continue
+        if (not isinstance(payload, dict) or payload.keys() != {"type", "encrypted_content"}
+                or payload["type"] != "encrypted_content"):
+            continue
+        text = payload["encrypted_content"]
+        # Only repair the observed single-line prose format. Leave compact tokens,
+        # wrapped ciphertext, and ambiguous values for the provider to interpret.
+        if (not isinstance(text, str) or not text[:1].isalpha() or text.startswith("gAAAAA")
+                or not text.endswith((".", "!", "?")) or not text.isprintable() or not _PROSE_WORDS.search(text)):
+            continue
+        parts[1] = {"type": "input_text", "text": text}
+        repaired += 1
+    return repaired
 
 
 def is_model_turn(item) -> bool:
@@ -53,27 +86,33 @@ def model_turn_count(items) -> int:
 def compaction_cut(items, turns: int) -> int | None:
     """Choose a stable old prefix without separating external calls from results."""
     target = max(1, (turns - KEEP_RECENT_TURNS) // COMPACT_CHUNK_TURNS) * COMPACT_CHUNK_TURNS
-    return _completed_prefix(items, target)
+    minimum = max(1, turns - COMPACT_AT_TURNS + 1)
+    return _completed_prefix(items, target, minimum=minimum)
 
 
-def _completed_prefix(items, target: int) -> int | None:
+def _completed_prefix(items, target: int, *, minimum: int | None = None) -> int | None:
+    """Prefer the last complete cut by target; move past it only to meet a minimum."""
     pending = set()
     seen = 0
     cut = None
+    required_turns = minimum or 1
     for index, item in enumerate(items):
         if not isinstance(item, dict):
             continue
         kind = str(item.get("type") or "")
+        is_call_output = kind.endswith("_call_output") or kind == "tool_search_output"
+        is_turn = is_model_turn(item)
         if kind in _EXTERNAL_CALLS and item.get("execution") != "server":
             pending.add(item.get("call_id") or item.get("id") or f"unknown-{index}")
-        elif kind.endswith("_call_output") or kind == "tool_search_output":
+        elif is_call_output:
             pending.discard(item.get("call_id"))
-        seen += is_model_turn(item)
-        if seen > target:
+        seen += is_turn
+        if seen > target and (minimum is None or cut is not None):
             break
-        completed = is_model_turn(item) or kind.endswith("_call_output") or kind == "tool_search_output"
-        if completed and seen and not pending and index + 1 < len(items):
+        if (is_turn or is_call_output) and seen >= required_turns and not pending and index + 1 < len(items):
             cut = index + 1
+            if seen > target:
+                break
     return cut
 
 
@@ -282,6 +321,8 @@ async def _summarize_chunk(backend, request, *, url, headers, params, payload, i
             summary = await backend._run_unless_disconnected(lambda: _read_summary(backend, response), request)
         except backend._ClientDisconnected:
             raise
+        except httpx.PoolTimeout:
+            return None, backend._pool_busy_response(), False
         except Exception as exc:
             logger.warning("[Xingchi Context] Summary failed: %s", backend.describe_exception(exc))
             return None, _error("Xingchi could not complete the history summary."), False
@@ -297,7 +338,7 @@ async def _summarize_chunk(backend, request, *, url, headers, params, payload, i
 
 async def compact_request(backend, request, *, url: str, headers, body: bytes, params,
                           prepare_headers=None):
-    """Return prepared bytes or an explicit error before forwarding generation."""
+    """Prepare replayable history and compact older turns before forwarding generation."""
     content_type = next((value for name, value in headers.items() if name.lower() == "content-type"), "")
     media_type = content_type.split(";", 1)[0].strip().lower()
     if media_type != "application/json" and not (media_type.startswith("application/") and media_type.endswith("+json")):
@@ -310,15 +351,18 @@ async def compact_request(backend, request, *, url: str, headers, body: bytes, p
             or not isinstance(payload.get("model"), str) or not payload["model"]):
         return body, None
     items = payload["input"]
+    repaired = _repair_desktop_agent_messages(items)
+    if repaired:
+        logger.info("[Xingchi Context] Corrected plaintext labels on %d Codex agent messages", repaired)
     turns = model_turn_count(items)
     if turns < COMPACT_AT_TURNS:
+        if repaired:
+            return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), None
         return body, None
     cut = compaction_cut(items, turns)
     if cut is None:
-        return body, _error("Cannot safely compact history with unresolved tool calls.", 400)
-    prefix, tail = items[:cut], items[cut:]
-    if model_turn_count(tail) >= COMPACT_AT_TURNS:
         return body, _error("Cannot reduce the recent history without separating tool calls from their results.", 400)
+    prefix, tail = items[:cut], items[cut:]
     if COMPACTION_STRATEGY == "local":
         historical_context = _local_transcript(prefix)
         detail = "using local excerpts"
@@ -350,6 +394,7 @@ async def compact_request(backend, request, *, url: str, headers, body: bytes, p
     output = json.dumps(updated, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(output) > backend.MAX_BODY_BYTES:
         return body, _error("Compacted request exceeds PROXY_MAX_BODY_BYTES.", 413)
+    recent_turns = model_turn_count(tail)
     logger.info("[Xingchi Context] Compacted %d old model turns %s; retained %d recent model turns",
-                turns - model_turn_count(tail), detail, model_turn_count(tail))
+                 turns - recent_turns, detail, recent_turns)
     return output, None

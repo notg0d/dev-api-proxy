@@ -165,6 +165,42 @@ class XingchiContextTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(xingchi_context.model_turn_count(payload["input"]), 100)
                     self.assertEqual(self.calls[start].headers["authorization"], "Bearer fixture-key")
 
+    async def test_xingchi_repairs_mislabeled_desktop_agent_message_before_streaming(self):
+        preface = {"type": "input_text", "text": (
+            "Message Type: MESSAGE\nTask name: /main\nSender: /worker\nPayload:\n"
+        )}
+        text = "Ready. The example report includes updated totals."
+        mislabeled = {"type": "encrypted_content", "encrypted_content": text}
+        agent_message = {"type": "agent_message", "author": "/worker", "recipient": "/main",
+                         "internal_chat_message_metadata_passthrough": {"turn_id": "fixture-turn"},
+                         "content": [preface, mislabeled]}
+        preserved = [
+            {**agent_message, "content": [preface, {**mislabeled, "encrypted_content": "gAAAAABsynthetic-token"}]},
+            {**agent_message, "content": [preface, {**mislabeled,
+                                                  "encrypted_content": "-----BEGIN ENCRYPTED MESSAGE-----\nABC\n-----END ENCRYPTED MESSAGE-----"}]},
+            {**agent_message, "content": [preface, {**mislabeled, "encrypted_content": "opaque-value"}]},
+            {**agent_message, "content": [{"type": "input_text", "text": "Unrelated header"}, mislabeled]},
+            {"type": "function_call", "call_id": "call_one", "name": "example", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_one", "output": "Ordinary tool result"},
+        ]
+        recent = [agent_message, *preserved, {"role": "user", "content": "Continue the task."}]
+        completed = b'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_test"}}\n\n'
+        cases = ((proxy.app, "/xingchi/v1/responses", 0), (chat_proxy.app, "/v1/responses", 100))
+        for app, path, turns in cases:
+            with self.subTest(path=path), patch.object(xingchi_context, "COMPACTION_STRATEGY", "local"):
+                start = len(self.calls)
+                self.script.append(httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                                  stream=ByteStream([completed])))
+                async with self.client(app) as client:
+                    response = await client.post(path, json={"model": "xingchi/test", "stream": True,
+                                                            "input": history(turns)[:-1] + recent})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.content, completed)
+                self.assertEqual(len(self.calls), start + 1)
+                sent = json.loads(self.calls[-1].content)
+                repaired = {**agent_message, "content": [preface, {"type": "input_text", "text": text}]}
+                self.assertEqual(sent["input"][-len(recent):], [repaired, *recent[1:]])
+
     async def test_chat_conversion_compacts_after_translation(self):
         for app in (proxy.app, chat_proxy.app):
             for prefix in ("/xingchi/v1", "/xingchi/codex/v1"):
@@ -203,6 +239,29 @@ class XingchiContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(forwarded[0], trusted)
         self.assertEqual(forwarded[-2:], recent)
         self.assertEqual(items[0], trusted)
+
+    async def test_compaction_can_cut_after_the_preferred_boundary_to_keep_tools_together(self):
+        group = [
+            {"type": "function_call", "call_id": "a", "name": "read_file", "arguments": "{}"},
+            {"type": "function_call", "call_id": "b", "name": "read_file", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "b", "output": "Result b"},
+            {"type": "function_call_output", "call_id": "a", "output": "Result a"},
+        ]
+        recent = history(86)
+        items = history(63)[:-1] + group + recent
+        for strategy in ("local", "model"):
+            with self.subTest(strategy=strategy), patch.object(xingchi_context, "COMPACTION_STRATEGY", strategy):
+                start = len(self.calls)
+                summaries = [summary_response(), summary_response()] if strategy == "model" else []
+                self.script.extend([*summaries, generation_response()])
+                async with self.client() as client:
+                    result = await client.post("/xingchi/v1/responses", json={"model": "test", "input": items})
+                self.assertEqual(result.status_code, 200, result.text)
+                sent = [json.loads(call.content) for call in self.calls[start:]]
+                self.assertEqual(len(sent), len(summaries) + 1)
+                self.assertEqual(sent[-1]["input"][1:], recent)
+                if strategy == "model":
+                    self.assertEqual(sent[-2]["input"][1:-1], group)
 
     async def test_cache_is_bounded_and_expired_summaries_are_replaced(self):
         with patch.object(xingchi_context, "MAX_CACHE_ENTRIES", 1):

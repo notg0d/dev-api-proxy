@@ -27,8 +27,9 @@ Configure client credentials separately or use proxy-side fallbacks for provider
 | `CODEX_GATEWAY_API_KEY` | Empty | First primary fallback key |
 | `AGENTROUTER_API_KEY` | Empty | Second primary fallback key |
 | `XINGCHI_UPSTREAM` | `https://api.xingchiapi.com` | Xingchi server; optional trailing `/v1` is normalized |
-| `XINGCHI_API_KEY` | Empty | Xingchi fallback only |
-| `XINGCHI_USER_AGENT` | Empty | Optional Xingchi-only `User-Agent` override; empty preserves the caller's value |
+| `XINGCHI_API_KEY` | Empty | Default Xingchi fallback, including Responses and Chat |
+| `XINGCHI_ANTHROPIC_API_KEY` | Empty | Preferred Xingchi fallback for Messages, token counts, and the Antigravity model catalog |
+| `XINGCHI_USER_AGENT` | Empty | Optional Xingchi `User-Agent` override outside Anthropic Messages; empty preserves the caller's value |
 | `FREEGG_UPSTREAM` | `https://freegg.app` | FreeGG server; optional trailing `/v1` is normalized |
 | `FREEGG_API_KEY` | Empty | FreeGG fallback only |
 | `EXOSAI_UPSTREAM` | `https://api.exosai.tech` | ExosAI API server; optional trailing `/v1` is normalized |
@@ -39,17 +40,23 @@ Native server settings must be HTTP(S) origins, with optional `/v1`.
 Credentials, query strings, fragments, and other path prefixes are rejected there.
 Keep API keys out of URLs.
 
-If Xingchi returns `403 client_not_allowed`, set `XINGCHI_USER_AGENT` to the client identifier for your integration.
-For OpenCode, use a versioned identifier such as `XINGCHI_USER_AGENT=opencode/2.4.2`.
-The override applies to native Xingchi routes, converted Chat requests, and history summary requests.
-Primary and FreeGG requests keep their original client headers. Authentication and model permissions still apply.
+If Xingchi issued a separate Claude key, set `XINGCHI_ANTHROPIC_API_KEY` without replacing
+`XINGCHI_API_KEY`. Put it in the private `.env` or in the Windows user environment when
+starting through `start-proxy.ps1`. If it is unset, these routes use `XINGCHI_API_KEY`
+as before. Restart the worker to load the new key.
+
+For Xingchi Responses and converted Chat requests, `XINGCHI_USER_AGENT` can identify
+the originating integration, for example a versioned OpenCode identifier.
+The override also applies to history summaries. Xingchi Messages and token counts
+(standard and Antigravity) keep the real caller's User-Agent and do not run session filtering.
+For a Claude Code-only key, see the [Claude Code client setup](clients.md#claude-code-only-xingchi-keys).
 Restart the proxy service after changing this setting so its workers inherit the new value.
 
 ## Listener and upload limits
 
 | Variable | Built-in default | Purpose |
 | --- | --- | --- |
-| `PROXY_PORT` | `8788` | Responses-mode port |
+| `PROXY_PORT` | `8789` | Standalone Responses app port |
 | `CHAT_PROXY_PORT` | `8789` | Combined-mode port |
 | `PROXY_MAX_BODY_BYTES` | `20971520` | Maximum uploaded body: 20 MiB |
 | `PROXY_BODY_UPLOAD_TIMEOUT_S` | `60` | Total upload deadline in seconds |
@@ -71,7 +78,7 @@ Increasing the local limit does not increase an upstream service's limit.
 The listen host is not an `.env` setting.
 Use `--host` with Python or `-BindHost` with the PowerShell launcher.
 Use `--port` or `-Port` to override the selected default.
-The PowerShell launcher's default ports are selected by mode; pass `-Port` for a custom launcher port.
+The PowerShell launcher defaults to combined mode on port `8789`; both modes share that default. Pass `-Port` to override it.
 
 ## Xingchi filtering
 
@@ -97,6 +104,7 @@ See [filter semantics](providers.md#xingchi-session-filtering).
 | --- | --- | --- |
 | `PROXY_CONNECT_TIMEOUT_S` | `20` | Upstream connect timeout |
 | `PROXY_READ_TIMEOUT_S` | `600` | Upstream read timeout |
+| `PROXY_POOL_TIMEOUT_S` | `2` | Maximum wait for an available connection in the local HTTPX pool |
 | `PROXY_RETRY_DELAY_MS` | `300` | Delay factor for primary resource-mismatch retries |
 | `PROXY_RETRY_ON_5XX` | `1` | Eligible server-error recovery |
 | `PROXY_RETRY_AMBIGUOUS_ERRORS` | `1` | Eligible ambiguous read/write failures and primary empty/stalled streams |
@@ -109,7 +117,8 @@ See [filter semantics](providers.md#xingchi-session-filtering).
 | `PROXY_SSE_PRIME_FIRST_TIMEOUT_S` | `45` | Initial primary SSE inspection timeout |
 | `PROXY_SSE_PRIME_CREATED_GRACE_S` | `3` | Primary inspection grace after setup events |
 
-HTTPX also uses a 60-second write timeout and 30-second pool timeout.
+HTTPX also uses a 60-second write timeout.
+Pool timeout returns a local `503 proxy_upstream_pool_busy` without an automatic proxy retry.
 The native relay's two-retry, eight-second budget is defined in `xingchi_proxy.py`, not these primary retry settings.
 Provider Chat conversion has one possible transport retry and no native HTTP retry window.
 Recovery windows limit waits and new launches, not an in-flight model generation.
@@ -132,6 +141,7 @@ Other settings retain their existing parsing behavior; do not assume every numer
 `--no-auto-update` disables them in `service.py`.
 Direct `python proxy.py` and `python chat_proxy.py` do not start the updater.
 Logs can contain upstream messages. Review and redact private content before sharing them.
+See [request logs and status fields](transport-reliability.md#request-logs).
 
 ## Picker headers
 
@@ -145,3 +155,5 @@ These are client headers, not environment settings:
 Both headers are removed before upstream transmission.
 Unqualified requests and ordinary direct native authentication retain their existing behavior.
 See [client setup](clients.md) for the model-prefix credential rules.
+
+`X-Proxy-Request-Id` is a response header generated by the proxy. Use it to correlate request logs.

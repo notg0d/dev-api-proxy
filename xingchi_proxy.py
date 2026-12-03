@@ -23,8 +23,9 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from provider_routing import PROVIDER_LABELS
-from request_guard import XINGCHI_PREFIX, xingchi_upstream_path
+from provider_routing import PROVIDER_LABELS, provider_fallback_keys
+from request_guard import XINGCHI_MESSAGES_UPSTREAM_PATHS, XINGCHI_PREFIX, xingchi_upstream_path
+import request_telemetry as telemetry
 import xingchi_context
 
 
@@ -38,7 +39,7 @@ def _upstream_base(raw: str) -> str:
 
 UPSTREAM = _upstream_base(os.environ.get("XINGCHI_UPSTREAM", "https://api.xingchiapi.com"))
 USER_AGENT = os.environ.get("XINGCHI_USER_AGENT", "").strip()
-logger = logging.getLogger("xingchi-proxy")
+logger = telemetry.detail_logger("xingchi-proxy")
 MAX_429_RETRIES = 2
 MAX_429_RECOVERY_S = 8.0
 MAX_SERVER_ERROR_RETRIES = 2
@@ -344,6 +345,7 @@ def _stream_error(path: str, code: str, message: str) -> bytes:
 def _terminal_frame(backend, frame: bytes) -> tuple[bool, bool]:
     """Return (terminal_seen, stop_now); Gemini can send usage after finishReason."""
     event, obj, data = backend._parse_sse_frame(frame)
+    telemetry.observe_event(event, obj, data)
     if data == "[DONE]":
         return True, True
     if isinstance(obj, dict):
@@ -380,10 +382,13 @@ async def _relay_stream(backend, response: httpx.Response, path: str, label: str
             terminal_seen = terminal_seen or terminal
             yield frame + b"\n\n"
         if not terminal_seen:
+            telemetry.stream_end("failed", "upstream_stream_interrupted")
             yield _stream_error(path, "upstream_stream_interrupted", f"{label} stream ended without a terminal event. Partial output was not replayed.")
     except backend.SSEFrameTooLarge:
+        telemetry.stream_end("failed", "upstream_sse_frame_too_large")
         yield _stream_error(path, "upstream_sse_frame_too_large", f"{label} SSE frame exceeds PROXY_MAX_SSE_FRAME_BYTES.")
     except Exception as exc:
+        telemetry.stream_end("failed", "upstream_stream_interrupted")
         logger.warning("[%s Stream Interrupted] %s", label, backend.describe_exception(exc))
         yield _stream_error(path, "upstream_stream_interrupted", f"{label} stream was interrupted. Partial output was not replayed.")
     finally:
@@ -452,7 +457,7 @@ def register_chat_conversion(
             if response.is_success and "text/event-stream" in response.headers.get("content-type", "").lower():
                 queue = asyncio.Queue(maxsize=32)
                 producer_exc = []
-                producer_task = asyncio.create_task(backend._sse_producer(response, queue, producer_exc))
+                producer_task = backend._start_sse_producer(response, queue, producer_exc)
                 return backend._UpstreamStreamingResponse(
                     chat_proxy._translate_responses_stream(
                         response, primed_chunks=None, remainder=b"", queue=queue,
@@ -465,10 +470,14 @@ def register_chat_conversion(
             if not response.is_success:
                 return Response(content=content, status_code=response.status_code, headers=response_headers)
             parsed = json.loads(content)
+            if isinstance(parsed, dict):
+                telemetry.note_payload(parsed)
             return JSONResponse(content=chat_proxy.responses_json_to_chat(parsed, payload["model"]),
                                 status_code=response.status_code, headers=response_headers)
         except backend._ClientDisconnected:
             return Response(status_code=499)
+        except httpx.PoolTimeout:
+            return backend._pool_busy_response()
         except Exception as exc:
             if response is not None:
                 await backend._close_upstream_response(response)
@@ -499,14 +508,16 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
     async def handle_xingchi(request: Request, path: str):
         backend.STATS["requests_total"] += 1
         upstream_path = path_mapper(request.url.path)
+        apply_xingchi_compat = provider == "xingchi" and upstream_path not in XINGCHI_MESSAGES_UPSTREAM_PATHS
+        rotate_session = apply_xingchi_compat and XINGCHI_SESSION_FILTER_MODE == 2
         headers = backend._filter_headers(
-            dict(request.headers), fallback_keys=(provider.upper() + "_API_KEY",), agentrouter_compat=False,
+            dict(request.headers), fallback_keys=provider_fallback_keys(provider, request.url.path), agentrouter_compat=False,
         )
-        if provider == "xingchi":
+        if apply_xingchi_compat:
             headers = prepare_client_headers(headers)
         body = await request.body()
         params = request.query_params.multi_items()
-        if provider == "xingchi":
+        if apply_xingchi_compat:
             headers, body, params, filter_error = prepare_session_filtered_request(
                 headers, body, params, backend=backend, rotate_session=False,
             )
@@ -516,8 +527,7 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
         retries = 0
         recovery_deadline = None
         try:
-            if (provider == "xingchi" and XINGCHI_SESSION_FILTER_MODE == 2
-                    and request.method == "POST" and upstream_path.endswith("/responses")):
+            if rotate_session and request.method == "POST" and upstream_path.endswith("/responses"):
                 body, context_error = await xingchi_context.compact_request(
                     backend, request, url=(upstream() if upstream else UPSTREAM) + upstream_path,
                     headers=headers, body=body, params=params,
@@ -534,9 +544,11 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
                         backend.get_shared_client(), method=request.method, url=(upstream() if upstream else UPSTREAM) + upstream_path,
                         headers=headers, content=body, params=params,
                         stream=True, max_retries=1, request=request,
-                        **({"prepare_headers": lambda: filter_headers(headers, mode=2)}
-                           if provider == "xingchi" and XINGCHI_SESSION_FILTER_MODE == 2 else {}),
+                        retry_attempt=retries > 0,
+                        **({"prepare_headers": lambda: filter_headers(headers, mode=2)} if rotate_session else {}),
                     )
+                except httpx.PoolTimeout:
+                    return backend._pool_busy_response()
                 except backend.RETRYABLE_TRANSPORT_ERRORS as exc:
                     if not retry_requests:
                         raise
@@ -551,6 +563,7 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
                         logger.warning("[Xingchi Retry Exhausted] Transport failure; retries=%d: %s", retries, diagnostic)
                         raise
                     retries += 1
+                    telemetry.log_retry(retries, MAX_429_RETRIES, delay, "transport_error", stage="transport", code=type(exc).__name__)
                     logger.warning("[Xingchi Retry %d/%d] Transport failure; waiting %.2fs: %s", retries, MAX_429_RETRIES, delay, diagnostic)
                     await _wait_retry(backend, request, delay)
                     if time.monotonic() >= recovery_deadline:
@@ -570,6 +583,8 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
                 except (ValueError, UnicodeDecodeError):
                     payload = None
                 code, message, _ = backend._extract_error_fields(payload if isinstance(payload, dict) else None, "")
+                reason = telemetry.error_reason(code, message, response.status_code)
+                telemetry.note_problem("upstream", reason, code, "http")
                 if is_rate_limit:
                     # Quota, authentication, and policy rejections can also use 429.
                     permanent = (
@@ -592,6 +607,7 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
                     logger.warning("[Xingchi Retry Exhausted] %s; retries=%d; reason=%s", retry_label, retries, reason)
                     break
                 retries += 1
+                telemetry.log_retry(retries, retry_limit, delay, reason, stage="http", code=code)
                 logger.warning("[Xingchi Retry %d/%d] %s; waiting %.2fs", retries, retry_limit, retry_label, delay)
                 await _wait_retry(backend, request, delay)
                 if time.monotonic() >= recovery_deadline:
@@ -626,7 +642,7 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
             if response is not None:
                 await backend._close_upstream_response(response)
             diagnostic = backend.describe_exception(exc)
-            logger.error("[%s Error] %s %s: %s", provider, request.method, upstream_path, diagnostic)
+            logger.error("[%s Error] %s", provider, diagnostic)
             return JSONResponse(status_code=502, content={"error": {
                 "type": "proxy_error", "code": f"{provider}_upstream_error",
                 "message": f"{provider} upstream error: {diagnostic}",

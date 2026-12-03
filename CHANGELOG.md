@@ -1,5 +1,60 @@
 # Changelog
 
+## Unreleased
+
+## 1.13.0 - 2026-12-03
+
+### Improved
+
+- Provider-aware request logs record starts, retries, terminal outcomes, and correlation IDs. The dashboard also has a compact log view.
+- `/_stats` includes provider outcome counts. `/_health` reports the request log format version.
+- Grouped startup summaries with aligned provider paths, key sources, runtime settings, and diagnostics.
+- Clearer Windows launcher messages and logon task preview.
+- A quick start in the README and a sample startup summary in the Windows service guide.
+- The default launcher serves Responses, Chat Completions, and provider APIs together on port `8789`; the standalone Responses entry point also defaults to that port.
+- The TUI identifies the unified listener, shows the shared release version, and lists its primary and provider routes.
+
+## 1.12.2 - 2026-12-01
+
+### Fixed
+
+- Xingchi's standard and Antigravity Messages and token-count routes no longer apply the proxy's User-Agent override or session filtering. They preserve the actual caller's client headers and native payload, apart from a requested provider-qualified model rewrite.
+- Documented how to use the real Claude Code runtime in OpenCode and OMO on the same combined listener as the other providers.
+
+### Upgrade notes
+
+Restart the proxy to load v1.12.2. On Claude Code-only accounts, use Claude Code or one of the documented runtime adapters instead of a raw Messages client. This release does not change Xingchi model eligibility or fix an upstream `503`.
+See the [client setup](docs/clients.md#claude-code-only-xingchi-keys) and [release notes](docs/releases/v1.12.2.md).
+
+## 1.12.1 - 2026-12-01
+
+### Fixed
+
+- Xingchi Messages, token counting, and the Antigravity model catalog prefer `XINGCHI_ANTHROPIC_API_KEY` when configured. GPT, Responses, and other Xingchi routes keep using `XINGCHI_API_KEY`.
+- Shared-key setups continue to work without the new variable. Credentials supplied explicitly to native routes still take priority.
+
+### Upgrade notes
+
+If Xingchi issued a separate Claude key, add it to the private `.env` or the Windows user environment as `XINGCHI_ANTHROPIC_API_KEY`, leave `XINGCHI_API_KEY` unchanged, and restart the proxy.
+See the [client setup](docs/clients.md#xingchi-claude-in-opencode-omo-and-claude-code) and [release notes](docs/releases/v1.12.1.md).
+
+## 1.12.0 - 2026-12-01
+
+### Added
+
+- Provider-qualified Anthropic routing on root `/messages`, `/v1/messages`, and their `count_tokens` subpaths in both proxy modes. Token counting requires support from the selected provider.
+- `xingchi/<model>` selects the standard Xingchi endpoint; `xingchi/antigravity/<model>` selects Antigravity explicitly. Messages SSE remains native.
+- Setup instructions for OpenCode, OMO, and Claude Code.
+
+### Behavior
+
+Root aliases use the selected provider's proxy-side key. With `X-Proxy-Model-Routing: 1`, undecodable requests or those without a supported provider-qualified model fail locally. Unmarked unqualified requests keep the primary route.
+
+### Upgrade notes
+
+Restart the proxy to load v1.12.0. Set `XINGCHI_API_KEY` on the proxy and use the exact catalog ID for the desired endpoint.
+See the [client setup](docs/clients.md#xingchi-claude-in-opencode-omo-and-claude-code) and [release notes](docs/releases/v1.12.0.md). Catalog listings and mock routing tests do not establish live model access.
+
 ## 1.11.0 - 2026-11-28
 
 ### Added

@@ -3,7 +3,8 @@
 Primary Chat is converted to Responses and uses the shared primary recovery
 pipeline. Native Responses use that same recovery handler. Provider namespaces
 and model-prefix routing retain their separate API and credential policies.
-The default port is 8789; proxy.py provides Responses mode on 8788.
+The combined app serves all primary and provider routes on port 8789 by default.
+proxy.py remains a Responses-only entry point on the same port.
 See README.md and docs/ for desktop configuration, streaming limits, and retries.
 """
 
@@ -14,7 +15,6 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 import json
-import logging
 import os
 import sys
 import time
@@ -28,8 +28,9 @@ import proxy
 import xingchi_proxy
 import freegg_proxy
 import exosai_proxy
+import request_telemetry as telemetry
 
-logger = logging.getLogger("dev-api-proxy.combined")
+logger = telemetry.detail_logger("dev-api-proxy.combined")
 
 UPSTREAM = proxy.UPSTREAM
 DEFAULT_LISTEN_HOST = proxy.DEFAULT_LISTEN_HOST
@@ -582,6 +583,7 @@ def _handle_stream_event(
 
 def _handle_stream_frame(state: _ChatStreamState, raw_frame: bytes) -> Tuple[List[bytes], bool]:
     event_name, obj, data_str = proxy._parse_sse_frame(raw_frame)
+    telemetry.observe_event(event_name, obj, data_str)
     if obj is None and event_name.lower() in ("response.completed", "response.incomplete"):
         return [], False  # Malformed terminal metadata is not a successful finish.
     if not event_name and obj is None:
@@ -597,7 +599,7 @@ async def _translate_responses_stream(
     primed_chunks: Optional[List[bytes]],
     remainder: bytes,
     queue: Optional[asyncio.Queue],
-    producer_task: Optional[asyncio.Task],
+    producer_task: Optional[proxy._UpstreamTask[None]],
     model: str,
     producer_exc: Optional[List[Exception]] = None,
     ping_interval: float = 15.0,
@@ -606,7 +608,7 @@ async def _translate_responses_stream(
     if queue is None or producer_task is None:
         queue = asyncio.Queue(maxsize=32)
         producer_exc = []
-        producer_task = asyncio.create_task(proxy._sse_producer(upstream_response, queue, producer_exc))
+        producer_task = proxy._start_sse_producer(upstream_response, queue, producer_exc)
 
     state = _ChatStreamState(
         chunk_id=f"chatcmpl-{int(time.time() * 1000):x}",
@@ -676,7 +678,10 @@ async def _translate_responses_stream(
                 logger.warning("[Stream Interrupted] %s", proxy.describe_exception(producer_exc[0]))
             # Never turn a dropped connection / timeout into a successful stop,
             # or replay an already-delivered tool call behind the client's back.
-            yield b"data: " + json.dumps(proxy._producer_stream_error(producer_exc)).encode("utf-8") + b"\n\n"
+            error = proxy._producer_stream_error(producer_exc)
+            code = error["error"]["code"]
+            telemetry.stream_end("failed", code, code)
+            yield b"data: " + json.dumps(error).encode("utf-8") + b"\n\n"
             yield b"data: [DONE]\n\n"
     finally:
         await proxy._close_sse_producer(upstream_response, producer_task)
@@ -715,7 +720,7 @@ app.add_middleware(proxy.ProviderModelRouter, max_body_bytes=lambda: proxy.MAX_B
 app.add_middleware(
     proxy.ProxyRequestGuard, token=lambda: proxy.PROXY_AUTH_TOKEN,
     max_body_bytes=lambda: proxy.MAX_BODY_BYTES, upload_timeout_s=lambda: proxy.BODY_UPLOAD_TIMEOUT_S,
-    stats=proxy.STATS,
+    stats=proxy.STATS, provider_outcomes=proxy.PROVIDER_OUTCOMES,
 )
 
 
@@ -724,11 +729,14 @@ async def health():
     return {
         "status": "ok",
         "proxy": "dev-api-proxy",
+        "pid": os.getpid(),
         "version": VERSION,
         "api": "chat.completions",
         "supported_apis": ["chat.completions", "responses"],
         "proxy_auth_enabled": bool(proxy.PROXY_AUTH_TOKEN),
         "max_body_bytes": proxy.MAX_BODY_BYTES,
+        "pool_timeout_seconds": proxy.POOL_TIMEOUT_S,
+        "request_log_version": telemetry.REQUEST_LOG_VERSION,
         "transport_recovery_wait_seconds": proxy.MAX_TRANSPORT_RECOVERY_WAIT_S,
         "xingchi_session_filter_mode": xingchi_proxy.XINGCHI_SESSION_FILTER_MODE,
         "xingchi_context_compaction": xingchi_proxy.XINGCHI_SESSION_FILTER_MODE == 2,
@@ -749,7 +757,7 @@ async def health():
 
 @app.get("/_stats")
 async def stats():
-    return {**STATS, "responses_stats": proxy.STATS}
+    return {**STATS, "responses_stats": proxy.STATS, "provider_outcomes": proxy.PROVIDER_OUTCOMES}
 
 
 @app.post("/v1/responses")
@@ -847,9 +855,11 @@ async def passthrough_handler(request: Request, path: str):
     except proxy._ClientDisconnected:
         logger.info("[Client Disconnected] Passthrough request cancelled")
         return Response(status_code=499)
+    except httpx.PoolTimeout:
+        return proxy._pool_busy_response()
     except Exception as exc:
         diagnostic = proxy.describe_exception(exc)
-        logger.error("[Passthrough Error] %s -> %s: %s", request.method, target_url, diagnostic)
+        logger.error("[Passthrough Error] %s", diagnostic)
         return _chat_error(502, f"Proxy passthrough error: {diagnostic}")
 
 
@@ -857,11 +867,16 @@ async def passthrough_handler(request: Request, path: str):
 # Main entrypoint
 # ----------------------------------------------------------------------------
 if __name__ == "__main__":
-    import uvicorn
+    from terminal_dashboard import run_server
 
     cli_args = proxy._parse_proxy_cli_args(default_host=LISTEN_HOST, default_port=PORT)
     LISTEN_HOST = cli_args.host
     PORT = cli_args.port
     os.environ["CHAT_PROXY_PORT"] = str(PORT)
 
-    uvicorn.run(app, host=LISTEN_HOST, port=PORT, timeout_keep_alive=600, log_level="info")
+    raise SystemExit(run_server(
+        app, mode="combined", host=LISTEN_HOST, port=PORT, stats=proxy.STATS,
+        summary=lambda style: proxy.startup_summary(mode="combined", host=LISTEN_HOST, port=PORT, terminal=style, framed=False),
+        redact=proxy.redact_sensitive,
+        dashboard=True if cli_args.dashboard else False if cli_args.no_dashboard else None,
+    ))

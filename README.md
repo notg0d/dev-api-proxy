@@ -1,11 +1,72 @@
 # dev-api-proxy
 
-`dev-api-proxy` is a local API gateway for OpenCode, ChatGPT desktop, Codex, and compatible AI clients.
-It provides primary-upstream recovery and separate Xingchi, FreeGG, and ExosAI routes.
-The default primary upstream is AgentRouter. You can use another compatible server.
+**A local API gateway for OpenCode, ChatGPT desktop, Codex, and compatible clients.**
 
-**Current release: [v1.11.0](https://github.com/notg0d/dev-api-proxy/releases/tag/v1.11.0).**
-Both proxy modes report this version in `/_health`.
+Use one local listener for primary Responses recovery and separate Xingchi, FreeGG, and ExosAI routes.
+AgentRouter is the default primary upstream. You can configure another compatible server.
+
+[Quick start](#installation) · [Client setup](docs/clients.md) · [Provider URLs](#api-routes) · [Diagnostics](#diagnostics) · [Configuration](docs/configuration.md)
+
+**Release notes for this checkout:** [v1.13.0](docs/releases/v1.13.0.md) · [Published releases](https://github.com/notg0d/dev-api-proxy/releases)
+
+## Installation
+
+### 1. Install
+
+Use Python **3.10 or newer**. Python 3.14 has been tested on Windows.
+Clone the repository:
+
+```bash
+git clone https://github.com/notg0d/dev-api-proxy.git
+cd dev-api-proxy
+```
+
+Create a virtual environment, install the dependencies, and create `.env` if it does not exist.
+
+**Windows (PowerShell)**
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+**macOS and Linux (Bash or Zsh)**
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+if [ ! -e .env ]; then cp .env.example .env; fi
+```
+
+Keep an existing `.env`. It can contain private keys and local settings.
+The Windows launcher can use system Python when `.venv` is absent.
+
+### 2. Configure and start
+
+Set the [provider fallback keys](#api-key) you need in `.env`, or let a direct client supply its own provider key.
+Start combined mode:
+
+```bash
+python chat_proxy.py
+```
+
+On Windows, you can also use the PowerShell launcher:
+
+```powershell
+.\start-proxy.ps1 -Mode combined
+```
+
+### 3. Verify the listener
+
+The [startup summary](docs/windows-service.md#interactive-startup) shows the listen address, provider paths, and active settings.
+Open the **Health** URL shown in the summary. The default is `http://127.0.0.1:8789/_health`.
+Look for `"status": "ok"`.
+This confirms the local listener. It does not test provider access.
+
+Choose a [provider URL](#api-routes) and follow the [client setup guide](docs/clients.md).
 
 ## What it does
 
@@ -16,7 +77,7 @@ Both proxy modes report this version in `/_health`.
 - Adds provider-labelled models to the ChatGPT desktop model picker through a generated catalog.
 - Supports optional Xingchi session filtering, session-header rotation, and history compaction.
 - Applies local authentication, upload limits, SSE limits, and disconnect cancellation.
-- Shows one startup summary with all configured providers and active settings.
+- Reports request starts, retries, and outcomes by provider.
 
 It uses HTTP and server-sent events (SSE), not Responses WebSockets.
 It cannot increase account quotas, model capacity, or upstream upload limits.
@@ -34,55 +95,15 @@ Retries can repeat accepted work and cause additional charges.
 | [Development and releases](docs/development.md) | Modules, validation, and release procedure |
 | [Changelog](CHANGELOG.md) | Release changes and upgrade notes |
 
-## Installation
-
-Use Python **3.10 or newer**. Python 3.14 has been tested on Windows.
-These commands use PowerShell:
-
-```powershell
-git clone https://github.com/notg0d/dev-api-proxy.git
-cd dev-api-proxy
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-```
-
-On macOS or Linux, activate the environment with:
-
-```bash
-source .venv/bin/activate
-```
-
-A virtual environment is recommended, not required.
-The Windows launcher can use system Python when `.venv` is absent.
-
-If `.env` does not exist, create it from the example:
-
-```powershell
-Copy-Item .env.example .env
-```
-
-Do not overwrite an existing `.env`: it can contain your keys and local settings.
-Set the provider keys you need, then start combined mode:
-
-```powershell
-python chat_proxy.py
-```
-
-For the Windows launcher:
-
-```powershell
-.\start-proxy.ps1 -Mode combined
-```
-
 ## API routes
 
 | Program | Default port | Primary API |
 | --- | --- | --- |
-| `chat_proxy.py` | `8789` | Responses and translated Chat Completions |
-| `proxy.py` | `8788` | Responses recovery |
+| `chat_proxy.py` (default launcher) | `8789` | Responses, Chat Completions, and provider APIs |
+| `proxy.py` (standalone) | `8789` | Responses and provider APIs |
 
-Both modes expose the same native provider namespaces and provider-model router.
+Both apps expose the same native provider namespaces and provider-model router.
+Use the default combined app to serve every API from one listener.
 Other permitted primary routes use buffered forwarding, not primary recovery.
 See `allowed_methods()` in `request_guard.py` for the exact allowlist.
 Unknown routes return `404`. Incorrect methods return `405`.
@@ -94,7 +115,7 @@ Unknown routes return `404`. Incorrect methods return `405`.
 | FreeGG | `http://127.0.0.1:8789/freegg/v1` | `https://freegg.app` |
 | ExosAI | `http://127.0.0.1:8789/exosai/v1` | `https://api.exosai.tech` |
 
-Use port `8788` with `proxy.py`.
+The standalone `proxy.py` entry point also defaults to port `8789`. It provides Responses recovery and provider APIs, with buffered passthrough for primary Chat instead of Chat-to-Responses conversion.
 For Anthropic and Gemini clients, see [protocol-specific URLs](docs/providers.md#client-base-urls).
 
 ### XingchiAPI routes
@@ -118,15 +139,8 @@ Local compaction keeps bounded text excerpts and sends no summary requests. It c
 The proxy cannot increase provider quotas.
 See [Xingchi session filtering](docs/providers.md#xingchi-session-filtering).
 
-For `403 client_not_allowed`, set a versioned client identifier in `.env`, then restart the proxy service:
-
-```dotenv
-XINGCHI_USER_AGENT=opencode/2.4.2
-```
-
-Use the identifier for your client version. Empty preserves the caller's `User-Agent`.
-The override applies only to Xingchi, including summary requests. Provider credentials and model permissions still apply.
-See the [configuration reference](docs/configuration.md#providers-and-authentication).
+Xingchi Messages preserves the caller's `User-Agent` and session metadata.
+See [Xingchi client configuration](docs/configuration.md#providers-and-authentication) and [Claude Code-only keys](docs/clients.md#claude-code-only-xingchi-keys).
 
 ### FreeGG routes
 
@@ -167,6 +181,8 @@ Without a client key, each native relay uses only its own configured fallback:
 
 ```dotenv
 XINGCHI_API_KEY=your-xingchi-key
+# Optional, for accounts with a separate Claude key:
+# XINGCHI_ANTHROPIC_API_KEY=your-xingchi-claude-key
 FREEGG_API_KEY=your-freegg-key
 EXOSAI_API_KEY=your-exosai-key
 ```
@@ -272,24 +288,34 @@ See the [complete configuration reference](docs/configuration.md).
 .\install-autostart.ps1 -Mode combined
 ```
 
-The default launcher mode is `responses`, on port `8788`.
-Combined mode uses port `8789`. The supervisor writes rotating logs to `logs/proxy.log`.
+The default launcher runs combined mode on port `8789`, serving Responses, Chat Completions, and the provider routes.
+Responses-only mode remains available on the same port with `-Mode responses`. The supervisor writes rotating logs to `logs/proxy.log`.
 Scheduled-task names retain their legacy names for compatibility.
 See [Windows service setup](docs/windows-service.md).
 
 ## Diagnostics
 
+Press **L** on the dashboard for provider activity. Press **L** again for full details. Use **J/K** to scroll.
+Follow `logs/proxy.log` for the file output from a dashboard or background worker.
+Use `X-Proxy-Request-Id` from a response to find its start, retries, and final outcome.
+See [how to read request logs](docs/transport-reliability.md#request-logs).
+
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8789/_health
-Invoke-RestMethod http://127.0.0.1:8789/_stats
+(Invoke-RestMethod http://127.0.0.1:8789/_health).request_log_version
+(Invoke-RestMethod http://127.0.0.1:8789/_stats).provider_outcomes
+Get-Content .\logs\proxy.log -Tail 20 -Wait
 ```
 
 Supply `X-Proxy-Token` for `/_stats` when local authentication is enabled.
-Health reports the release version, API capabilities, provider URLs, picker prefixes, session-filter mode, and active limits.
-It does not expose key values. Review logs before sharing them; upstream errors can quote private content.
+`request_log_version: 1` confirms the running worker has provider-aware logs.
+`provider_outcomes` counts completed request outcomes by provider since the worker started.
 
 | Symptom | Next action |
 | --- | --- |
+| `429` with `origin=upstream` | Use the provider and reason in the log. Honor `Retry-After` if present. |
+| `429` with `reason=shared_cooldown` | The proxy waited on an earlier primary limit. This is not a new upstream response. |
+| `503` with `reason=pool_busy` | Let active requests finish. This is a local connection limit, not an upstream quota. |
+| SSE with HTTP `200` and outcome `failed` or `incomplete` | Read the terminal outcome. HTTP headers alone do not show whether the stream succeeded. |
 | Local `413` | Check `PROXY_MAX_BODY_BYTES` and request size |
 | Upstream `413` | Shorten history, reduce images, or compact client-side; the service controls its own limit |
 | `provider_api_key_missing` | Configure the selected provider's fallback key on the proxy |
@@ -316,4 +342,4 @@ Wait for active requests to finish before stopping the proxy.
 Update a clean checkout, preserve `.env`, then restart the selected proxy mode.
 Restart ChatGPT desktop after changing its provider or catalog configuration.
 OpenCode watches configuration files; a config change alone does not require a service restart.
-See [v1.11.0 upgrade notes](CHANGELOG.md#1110---2026-11-28).
+See [v1.13.0 upgrade notes](docs/releases/v1.13.0.md#upgrade).

@@ -212,7 +212,7 @@ class RecoveryRegressionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_http_500_and_transport_timeouts_have_one_bounded_retry_loop(self):
         for endpoint in ("/v1/responses", "/v1/chat/completions"):
-            for failure in (httpx.ReadTimeout("busy"), httpx.PoolTimeout("busy"), httpx.Response(500, json={"error": {"message": "server error"}})):
+            for failure in (httpx.ReadTimeout("busy"), httpx.Response(500, json={"error": {"message": "server error"}})):
                 with self.subTest(endpoint=endpoint, failure=type(failure).__name__):
                     proxy.reset_rate_limit_state()
                     start = len(self.calls)
@@ -493,7 +493,7 @@ class RecoveryRegressionTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(endpoint=endpoint):
                 start = len(self.calls)
                 self.script.extend([httpx.ReadTimeout("") for _ in range(3)])
-                with self.assertLogs(proxy.logger, level="WARNING") as captured:
+                with self.assertLogs(level="WARNING") as captured:
                     result = await self.local.post(endpoint, json=self.request_body(endpoint))
                 self.assertEqual(result.status_code, 502)
                 self.assertTrue(result.json()["error"]["message"].startswith("Proxy upstream communication error: ReadTimeout."))
@@ -502,12 +502,12 @@ class RecoveryRegressionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.json()["error"]["type"], "proxy_error")
                 self.assertEqual(len(self.calls), start + 3)
                 attempts = [record.getMessage() for record in captured.records if record.levelname == "ERROR"]
-                retries = [record.getMessage() for record in captured.records if "Retrying" in record.getMessage()]
+                retries = [record.getMessage() for record in captured.records if "[primary retry]" in record.getMessage()]
                 self.assertEqual(len(attempts), 3)
-                self.assertTrue(all(message.startswith("[Attempt Exception] ReadTimeout (") for message in attempts))
+                self.assertTrue(all("[Attempt Exception] ReadTimeout (" in message for message in attempts))
                 self.assertTrue(all("phase=send_request" in message for message in attempts))
                 self.assertEqual(len(retries), 2)
-                self.assertTrue(all(message.endswith(": ReadTimeout") for message in retries))
+                self.assertTrue(all("code=ReadTimeout" in message for message in retries))
 
     async def test_nested_read_error_logs_phase_and_cause_without_extra_retries(self):
         for endpoint in ("/v1/responses", "/v1/chat/completions"):

@@ -10,7 +10,7 @@
     Usage:
       .\install-autostart.ps1
       .\install-autostart.ps1 -Mode combined
-      .\install-autostart.ps1 -TaskName AgentRouterCodexProxy -Port 8788
+      .\install-autostart.ps1 -Mode responses -TaskName AgentRouterCodexProxy -Port 8789
       .\install-autostart.ps1 -WhatIf_        # show the plan, change nothing
 
     Remove it again with .\uninstall-autostart.ps1
@@ -19,9 +19,9 @@
 [CmdletBinding()]
 param(
     [string]$TaskName = 'AgentRouterCodexProxy',
-    [int]$Port = 8788,
+    [int]$Port = 8789,
     [ValidateSet('responses', 'combined')]
-    [string]$Mode = 'responses',
+    [string]$Mode = 'combined',
     [int]$DelaySeconds = 8,
     [int]$MaxLogKB = 1024,
     [switch]$NoAutoUpdate,
@@ -33,7 +33,6 @@ $ErrorActionPreference = 'Stop'
 $root   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script = Join-Path $root 'service.py'
 if ($Mode -eq 'combined') {
-    if (-not $PSBoundParameters.ContainsKey('Port')) { $Port = 8789 }
     if (-not $PSBoundParameters.ContainsKey('TaskName')) { $TaskName = 'AgentRouterCombinedProxy' }
 }
 if ($Port -lt 1 -or $Port -gt 65535) { throw 'Port must be between 1 and 65535.' }
@@ -66,22 +65,28 @@ if (-not $launcher -or -not (Test-Path $launcher)) {
 
 $arguments = '"{0}" --mode {1} --port {2} --max-log-kb {3}' -f $script, $Mode, $Port, $MaxLogKB
 if ($NoAutoUpdate) { $arguments += ' --no-auto-update' }
+$healthUrl = "http://127.0.0.1:$Port/_health"
 
 Write-Host ''
-Write-Host '  dev-api-proxy: scheduled task to be registered' -ForegroundColor White
-Write-Host "  name      : $TaskName"        -ForegroundColor DarkGray
-Write-Host "  account   : $account"          -ForegroundColor DarkGray
-Write-Host "  trigger   : at logon, +${DelaySeconds}s delay" -ForegroundColor DarkGray
-Write-Host "  logon     : Interactive -- starts only while you are logged in" -ForegroundColor DarkGray
-Write-Host "  window    : headless background (pythonw.exe GUI subsystem, no console)" -ForegroundColor DarkGray
-Write-Host "  action    : $launcher"         -ForegroundColor DarkGray
-Write-Host "  arguments : $arguments"        -ForegroundColor DarkGray
-Write-Host "  workdir   : $root"             -ForegroundColor DarkGray
-Write-Host "  listen    : 127.0.0.1:$Port (loopback only)" -ForegroundColor DarkGray
+Write-Host '  dev-api-proxy | logon setup' -ForegroundColor Cyan
+Write-Host ('  ' + ('-' * 72)) -ForegroundColor Cyan
+Write-Host "    Task         $TaskName"
+Write-Host "    Mode         $Mode"
+Write-Host "    Account      $account"
+Write-Host "    Trigger      At logon, after ${DelaySeconds}s"
+Write-Host '    Logon        Interactive (runs only while signed in)'
+Write-Host '    Window       Headless (pythonw.exe)'
+Write-Host "    Listen       http://127.0.0.1:$Port (loopback only)"
+Write-Host "    Health       $healthUrl"
+Write-Host ''
+Write-Host '  Scheduled task action' -ForegroundColor Cyan
+Write-Host "    Program      $launcher"
+Write-Host "    Arguments    $arguments"
+Write-Host "    Directory    $root"
 Write-Host ''
 
 if ($WhatIf_) {
-    Write-Host '[ ok  ] -WhatIf_ given: nothing was changed.' -ForegroundColor Yellow
+    Write-Host '[info ] Preview only (-WhatIf_). No task was registered or started.' -ForegroundColor Cyan
     exit 0
 }
 
@@ -113,23 +118,23 @@ Register-ScheduledTask -TaskName $TaskName `
 
 $verify = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
 if ($verify) {
-    Write-Host "[ ok  ] Scheduled task '$TaskName' registered successfully." -ForegroundColor Green
-    Write-Host "[info ] Starting task now..." -ForegroundColor Cyan
+    Write-Host "[ ok  ] Registered scheduled task '$TaskName'." -ForegroundColor Green
+    Write-Host '[start] Starting the proxy in the background.' -ForegroundColor Cyan
     Start-ScheduledTask -TaskName $TaskName
     Start-Sleep -Seconds 3
 
     # Check health
     try {
-        $health = Invoke-RestMethod "http://127.0.0.1:$Port/_health" -TimeoutSec 5 -ErrorAction Stop
+        $health = Invoke-RestMethod $healthUrl -TimeoutSec 5 -ErrorAction Stop
         $required = if ($Mode -eq 'combined') { @('responses', 'chat.completions') } else { @('responses') }
         $missing = @($required | Where-Object { $_ -notin $health.supported_apis })
         if ($health.proxy -in @('dev-api-proxy', 'agentrouter-codex-proxy', 'agentrouter-chat-proxy', 'agentrouter-llm-proxy', 'agentrouter-proxy') -and
             $health.status -eq 'ok' -and $health.listen -eq "127.0.0.1:$Port" -and $missing.Count -eq 0) {
-            Write-Host "[ ok  ] OpenCode proxy is active and responding on http://127.0.0.1:$Port/_health" -ForegroundColor Green
+            Write-Host "[ ok  ] Proxy is ready: $healthUrl" -ForegroundColor Green
         } else {
             Write-Host '[warn ] The listener does not match the requested proxy mode. Check logs/proxy.log.' -ForegroundColor Yellow
         }
     } catch {
-        Write-Host "[warn ] OpenCode proxy starting in background. Check 'logs/proxy.log' if not responding shortly." -ForegroundColor Yellow
+        Write-Host '[warn ] The proxy has not passed the health check yet. See logs/proxy.log.' -ForegroundColor Yellow
     }
 }

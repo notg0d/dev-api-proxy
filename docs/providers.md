@@ -6,7 +6,8 @@ The exact route and method allowlist is in `../request_guard.py`.
 
 ## Client base URLs
 
-These examples use combined mode on port `8789`. Use `8788` with `proxy.py`.
+These examples use the default combined mode on port `8789`. It serves Chat, Responses, and the provider routes together.
+The standalone `proxy.py` entry point also uses `8789`. It provides Responses recovery and provider APIs; primary Chat uses buffered passthrough rather than Chat-to-Responses conversion.
 
 | Provider | Responses / Chat | Anthropic | Gemini |
 | --- | --- | --- | --- |
@@ -30,6 +31,10 @@ Without one, the relay uses its provider-specific variable:
 | `/xingchi` | `XINGCHI_API_KEY` | `https://api.xingchiapi.com` |
 | `/freegg` | `FREEGG_API_KEY` | `https://freegg.app` |
 | `/exosai` | `EXOSAI_API_KEY` | `https://api.exosai.tech` |
+
+Xingchi Messages and token counts (standard and Antigravity), plus the Antigravity
+model catalog, prefer `XINGCHI_ANTHROPIC_API_KEY` when supplied. If it is unset,
+they use `XINGCHI_API_KEY`. Other Xingchi routes are unchanged.
 
 Primary routes preserve `Authorization` and otherwise try `CODEX_GATEWAY_API_KEY`, then `AGENTROUTER_API_KEY`.
 `OPENAI_API_KEY` is not a primary proxy fallback.
@@ -55,6 +60,13 @@ Generic forwarding does not convert APIs or inspect SSE before output.
 It buffers SSE instead of relaying events incrementally.
 Primary forwarding collapses repeated query parameter names; native relays preserve them.
 Use `request_guard.py` rather than this summary to determine every permitted path.
+
+On `/messages`, `/v1/messages`, and their `count_tokens` subpaths, a provider-qualified `model`
+uses the selected provider's native relay instead of primary forwarding. Unqualified models
+keep the primary route. Use `xingchi/<model>` for Xingchi's standard API or
+`xingchi/antigravity/<model>` for its Antigravity compatibility API. The proxy removes the
+qualifier before forwarding and relays Anthropic SSE without Chat or Responses conversion.
+Unnamespaced requests use the selected provider's proxy-side key, not the caller's API key.
 
 Set `AGENTROUTER_UPSTREAM` to the server base **without `/v1`**.
 The proxy appends the required primary API path.
@@ -96,7 +108,9 @@ Compatibility paths can be unavailable on a particular deployment.
 
 ## Xingchi session filtering
 
-`XINGCHI_SESSION_FILTER_MODE` controls filtering only on Xingchi requests:
+`XINGCHI_SESSION_FILTER_MODE` controls filtering only on Xingchi requests other than
+Anthropic Messages and token counts. Those endpoints preserve the caller's User-Agent,
+session metadata, and native request body apart from any provider-qualified model rewrite.
 
 | Mode | Behavior |
 | --- | --- |
@@ -130,7 +144,8 @@ Brotli and Zstandard require their optional decoders; unavailable or invalid enc
 Non-JSON bodies, such as multipart images, are not rewritten by the session filter.
 Mode `2` compacts Responses history when a request contains at least `88` model-turn items.
 The proxy counts assistant messages and model tool calls.
-Recent context remains unchanged, and tool calls stay with their results.
+The proxy keeps recent context and the links between tool calls and their results.
+Mode `2` also corrects the content type of Codex agent messages that contain clear plain text labelled as encrypted.
 The generation request keeps its original instructions, tools, and output format.
 Compaction changes only the forwarded request. The client's saved history remains unchanged.
 After compaction, the proxy removes `previous_response_id` so the request cannot reattach the old server-side chain.
@@ -153,16 +168,16 @@ Partial summaries are never forwarded.
 If a history summary request returns `403`, set `XINGCHI_CONTEXT_COMPACTION=local` and restart the proxy.
 The proxy replaces the older prefix with a text excerpt of up to 256 KiB and sends only the generation request.
 It keeps the first older user message with text and gives priority to recent text from that prefix.
-Each excerpt can omit long text, images, and other non-text content. The recent turns keep their original format.
+Each excerpt can omit long text, images, and other non-text content.
 Xingchi still checks the generation request with the original provider credentials and permissions.
 Check `xingchi_context_strategy` in `/_health` to confirm that the worker uses `local`.
 
 Manual `/responses/compact` requests remain unchanged. Modes `0` and `1` do not compact history.
 These settings do not increase provider quotas or remove token limits.
 
-For `403 client_not_allowed`, configure `XINGCHI_USER_AGENT` with a versioned client identifier, such as `opencode/2.4.2`.
-An empty value preserves the caller's header. The override also applies to summary requests and converted Chat.
-Other providers keep their original client identifiers. Provider authentication and model permissions still apply.
+On non-Messages Xingchi routes, `XINGCHI_USER_AGENT` can supply the originating
+client's identifier. An empty value preserves the caller's header. Converted Chat
+and summary requests still use this override; other providers do not.
 
 The behavior was informed by [XingChi-Session-Filter](https://github.com/nayumiDEV/XingChi-Session-Filter).
 The original project is GPL-3.0; its binaries are not bundled with this proxy.

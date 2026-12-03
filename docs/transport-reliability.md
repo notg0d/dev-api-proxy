@@ -92,7 +92,7 @@ PROXY_RETRY_AMBIGUOUS_ERRORS=0
 
 The first setting disables eligible server-error recovery.
 The second disables ambiguous transport recovery and primary empty/stalled pre-commit stream recovery.
-Connection and pool failures, rate limits, and resource mismatches can still use their applicable recovery paths.
+Connection failures, upstream rate limits, and resource mismatches can still use their applicable recovery paths.
 These settings do not provide an exactly-once guarantee.
 
 ## Streams and connection ownership
@@ -112,11 +112,20 @@ An oversized primary initial buffer produces `upstream_sse_prime_too_large`.
 Each streaming response owns its iterator, upstream response, and any producer task.
 Cleanup runs after normal completion, cancellation, and downstream transmission failure.
 It cancels and joins producers and releases the response under a cancellation shield.
+The proxy cancels its upstream tasks through AnyIO so HTTPcore can finish shielded connection cleanup.
 Cleanup errors do not replace the original error or retry completed work.
 
 An individual failure does not reset the entire shared HTTPX client.
 HTTPcore removes failed, closed, and expired pool connections.
 A global client reset could interrupt unrelated streams.
+
+### Local pool saturation
+
+An HTTPX `PoolTimeout` means the proxy could not acquire a local connection slot.
+It does not mean a provider reduced its quota or returned HTTP `429`.
+The proxy waits up to `PROXY_POOL_TIMEOUT_S` (two seconds by default).
+It returns HTTP `503` with `proxy_upstream_pool_busy` and `Retry-After: 1` without a proxy retry.
+The log shows `phase=pool_acquire`; `upstream_pool_timeouts_total` counts these events.
 
 ## Disconnects
 
@@ -128,7 +137,44 @@ Model-prefix routing retains the original disconnect channel instead of replacin
 
 ## Diagnostics and error guidance
 
-An attempt can report a bounded explicit cause chain:
+### Request logs
+
+Each request has one final outcome. Start and retry records use the same ID as the final record.
+`X-Proxy-Request-Id` carries that ID on the downstream response when headers can be sent.
+The dashboard's **L** view shows a compact list. Press **L** again for the same events with full fields.
+Use `logs/proxy.log` for the full log when the dashboard or supervisor is active.
+
+Example: a Responses request hits an upstream token limit before client headers:
+
+```text
+[primary retry] id=8bc4de77a91f retry=1/6 wait_s=15.00 stage=sse_precommit reason=token_rate_limit upstream_status=200 code=rate_limit_exceeded upstream=agentrouter.org model=gpt-6.2-sol
+[primary failed] id=8bc4de77a91f status=429 mode=http attempts=2 retries=1 duration_ms=15321 origin=upstream reason=token_rate_limit code=rate_limit_exceeded phase=http retry_after_s=15 model=gpt-6.2-sol upstream=agentrouter.org endpoint=/v1/responses upstream_status=429 method=POST route=/v1/responses
+```
+
+| Field | Meaning |
+| --- | --- |
+| Provider | The selected relay after model routing: `primary`, `xingchi`, `freegg`, or `exosai`. `local` means no route matched. |
+| `route`, `routed`, `endpoint` | Client path, changed local path after alias routing (if applicable), and upstream API path. |
+| `status`, `upstream_status` | Downstream HTTP status and last upstream HTTP status, if known. A stream can fail after HTTP `200`. |
+| `mode` | `sse` when the downstream received SSE headers; `http` otherwise. |
+| `reason`, `code`, `origin` | Failure class, structured error code or exception type, and source: `upstream`, `proxy`, `transport`, or `client`. |
+| `attempts`, `retries`, `duration_ms` | Upstream send attempts, retries actually started, and total request time. A pool acquisition timeout counts as an attempt. |
+| `retry`, `wait_s`, `retry_after_s` | Retry number and scheduled wait. A final record also includes a numeric `Retry-After` when available. |
+| `model`, `upstream`, `upstream_id` | Model ID when decoded, upstream host, and provider request ID when available in headers. |
+
+`success` means the proxy delivered a successful HTTP result or a recognized successful SSE terminal event.
+`failed` includes error events and interrupted streams, even after HTTP `200`.
+`incomplete` indicates an explicit incomplete response, such as an output token limit.
+`cancelled` indicates a disconnect or cancelled request. `forwarded` means the proxy did not verify SSE completion.
+`/_stats` exposes aggregate `provider_outcomes` for the current worker.
+The proxy does not count `/_health` or `/_stats` probes as provider traffic.
+
+The request records omit prompts, credentials, query strings, and raw upstream error text.
+Review logs before sharing them. Even metadata, such as model names and upstream request IDs, can be private.
+
+### Transport details
+
+A transport detail record can report a bounded explicit cause chain:
 
 ```text
 ReadError (caused by BrokenResourceError -> ConnectionResetError: [Errno 10054] Connection reset by peer) (phase=response_headers elapsed=42.30s connection=new)
@@ -147,8 +193,7 @@ This is an example, not a diagnosis for every read failure.
 
 The supported trace hook captures safe explicit cause strings before HTTPcore can suppress them during cleanup.
 It does not retain request headers, bodies, or additional exception objects.
-Several retry lines can belong to concurrent requests, each with its own counter.
-A recovered-response log does not prove stream completion or client task success.
+Concurrent requests can interleave log lines. Use the request ID, not proximity, to group lines.
 
 Primary transport exhaustion returns `upstream_transport_retries_exhausted` and same-session retry guidance.
 With recovery disabled, it uses `upstream_transport_error`.
@@ -161,7 +206,7 @@ Non-`200` upstream statuses remain unchanged.
 A primary HTTP `200` JSON/SSE policy rejection becomes `400` before client headers.
 After commitment, the error continues through the stream without replay.
 Content-rejection diagnostics use counts rather than prompts or image URLs.
-Other upstream error messages can quote private content; review logs before sharing them.
+The proxy does not include raw provider error messages in request outcome records.
 
 ### Upload limits and maintenance
 
@@ -198,6 +243,7 @@ python -m unittest discover -s tests -p test_transport_reliability.py -v
 Tests use simulated upstreams and temporary loopback servers, not paid generation.
 Coverage includes slow first failures, fixed recovery deadlines, mixed failures, cause suppression, body truncation, and disconnect races.
 It also covers provider-key isolation, aliased SSE cleanup, and no replay after partial output.
+Loopback tests verify that completed streams release the pool slot and that real saturation does not start retries.
 
 After an update, wait for active work to finish and restart the proxy.
 A launcher health match can reuse an old worker; edited files alone do not activate new behavior.

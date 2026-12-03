@@ -11,6 +11,7 @@ Do not use real provider keys or paid model requests for automated tests.
 | `proxy.py` | Primary Responses recovery, pool ownership, diagnostics, and Responses-mode app |
 | `chat_proxy.py` | Primary Chat conversion and combined-mode app |
 | `request_guard.py` | Route/method allowlist, local authentication, and bounded uploads |
+| `request_telemetry.py` | Provider request IDs, outcomes, and safe log fields |
 | `provider_routing.py` | Provider-qualified model dispatch and cross-provider credential isolation |
 | `xingchi_proxy.py` | Native relay implementation, provider Chat conversion, and optional Xingchi filtering |
 | `xingchi_context.py` | Xingchi history compaction with local excerpts or cached model summaries |
@@ -44,7 +45,8 @@ The updater validates every core module, including the provider router, catalog 
 Add new runtime files to `_CORE_PYTHON_FILES`.
 
 Validate JSONC and TOML examples after editing them.
-Check local Markdown links and anchors when moving documentation sections.
+Run `python -m unittest discover -s tests -p test_documentation.py -v` to check local links and anchors.
+After changing external references, verify their destinations and section anchors with public, read-only requests.
 Verify both apps report `version.VERSION` in OpenAPI and health output.
 
 ## Test boundaries
@@ -86,8 +88,8 @@ For example, after an approved release commit and tag exist:
 
 ```powershell
 git push origin main
-git push origin v1.11.0
-gh release create v1.11.0 --verify-tag --title "dev-api-proxy v1.11.0" --notes-file docs/releases/v1.11.0.md
+git push origin v1.13.0
+gh release create v1.13.0 --verify-tag --title "dev-api-proxy v1.13.0" --notes-file docs/releases/v1.13.0.md
 ```
 
 These commands publish work. Do not run them without release authorization.

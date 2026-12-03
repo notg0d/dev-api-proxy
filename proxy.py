@@ -27,16 +27,17 @@ import re
 import socket
 import sys
 import time
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Generic, List, Mapping, Optional, Tuple, TypeVar
 
 import anyio
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+import request_telemetry as telemetry
 from request_guard import ProxyRequestGuard
-from provider_routing import ProviderModelRouter, PROVIDER_LABELS
-from startup_status import build_summary
+from provider_routing import ProviderModelRouter, PROVIDER_LABELS, XINGCHI_ANTHROPIC_KEY_ENV
+from startup_status import TerminalStyle, build_summary, terminal_style
 from version import VERSION
 
 # ----------------------------------------------------------------------------
@@ -47,7 +48,9 @@ logging.basicConfig(
     format="[%(asctime)s] %(levelname)s: %(message)s",
     datefmt="%H:%M:%S",
 )
-logger = logging.getLogger("dev-api-proxy.responses")
+logger = telemetry.detail_logger("dev-api-proxy.responses")
+# The request log records sanitized routes. HTTPX's default INFO includes full URLs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # ----------------------------------------------------------------------------
 # DNS resolution with known-host fallback, not an availability guarantee.
@@ -267,6 +270,9 @@ def _parse_proxy_cli_args(
         default=resolved_default_port,
         help=f"Listen port (default: {resolved_default_port}).",
     )
+    dashboard_options = parser.add_mutually_exclusive_group()
+    dashboard_options.add_argument("--dashboard", action="store_true", help="Show the live terminal dashboard")
+    dashboard_options.add_argument("--no-dashboard", action="store_true", help="Use plain startup and log output")
     args = parser.parse_args(argv)
     args.host = (args.host or "").strip() or default_host
     if not (1 <= args.port <= 65535):
@@ -275,7 +281,7 @@ def _parse_proxy_cli_args(
 
 
 LISTEN_HOST = DEFAULT_LISTEN_HOST
-PORT = int(os.environ.get("PROXY_PORT", "8788"))
+PORT = int(os.environ.get("PROXY_PORT", "8789"))
 LISTEN_HOST, PORT = _extract_uvicorn_bind_overrides(sys.argv, LISTEN_HOST, PORT)
 RETRY_DELAY_MS = int(os.environ.get("PROXY_RETRY_DELAY_MS", "300"))
 VERBOSE = os.environ.get("PROXY_VERBOSE", "1") not in ("0", "", "false", "False")
@@ -309,6 +315,7 @@ MAX_BODY_BYTES = _positive_setting("PROXY_MAX_BODY_BYTES", "20971520", integer=T
 BODY_UPLOAD_TIMEOUT_S = _positive_setting("PROXY_BODY_UPLOAD_TIMEOUT_S", "60")
 MAX_SSE_FRAME_BYTES = _positive_setting("PROXY_MAX_SSE_FRAME_BYTES", "8388608", integer=True)
 MAX_SSE_PRIME_BYTES = _positive_setting("PROXY_MAX_SSE_PRIME_BYTES", "8388608", integer=True)
+POOL_TIMEOUT_S = _positive_setting("PROXY_POOL_TIMEOUT_S", "2")
 # Starts at the first transport failure, not at the initial request launch.
 MAX_TRANSPORT_RECOVERY_WAIT_S = _positive_setting("PROXY_MAX_TRANSPORT_RECOVERY_WAIT_S", "90")
 # Defaults preserve existing recovery behavior. Disable these two options for
@@ -321,7 +328,7 @@ CLIENT_TIMEOUT = httpx.Timeout(
     connect=CONNECT_TIMEOUT_S,
     read=READ_TIMEOUT_S,
     write=60.0,
-    pool=30.0,
+    pool=POOL_TIMEOUT_S,
 )
 
 # Match patterns for cross-resource Azure OpenAI error & invalid state references
@@ -352,6 +359,7 @@ HOP_BY_HOP = frozenset({
     "accept-encoding",
     "x-proxy-token",  # Local authentication must never reach an upstream server.
     "x-proxy-model-routing",  # Local picker protocol marker, not an upstream header.
+    "x-proxy-request-id",  # Generated locally, not an upstream request ID.
 })
 
 STRIP_RESPONSE_HEADERS = HOP_BY_HOP | {"content-encoding", "date"}
@@ -496,12 +504,17 @@ def prune_excess_images(payload: dict, max_images: int = MAX_IMAGES_PER_REQUEST)
 # Runtime Stats
 # ----------------------------------------------------------------------------
 STATS = {
+    "http_requests_total": 0,
+    "http_requests_active": 0,
+    "http_errors_total": 0,
+    "upstream_retries_total": 0,
     "requests_total": 0,
     "responses_requests": 0,
     "resource_mismatches_caught": 0,
     "stateless_fallbacks_applied": 0,
     "successful_recoveries": 0,
     "transport_retries": 0,
+    "upstream_pool_timeouts_total": 0,
     "rate_limits_caught": 0,
     "stream_precommit_retries": 0,
     "rate_limit_wait_seconds_total": 0.0,
@@ -510,6 +523,7 @@ STATS = {
     "permanent_errors_total": 0,
     "start_time": time.time(),
 }
+PROVIDER_OUTCOMES: dict[str, dict[str, int]] = {}
 
 # ----------------------------------------------------------------------------
 # Shared Rate-Limit Cooldown & Recovery Stagger (Anti-Stampede)
@@ -625,6 +639,25 @@ class _ClientDisconnected(Exception):
 _T = TypeVar("_T")
 
 
+class _UpstreamTask(Generic[_T]):
+    """Cancel through AnyIO so HTTPcore's shielded pool cleanup can finish."""
+
+    def __init__(self, operation: Callable[[], Awaitable[_T]]) -> None:
+        self._scope = anyio.CancelScope()
+        self.task = asyncio.create_task(self._run(operation))
+
+    async def _run(self, operation: Callable[[], Awaitable[_T]]) -> _T:
+        with self._scope:
+            if not self._scope.cancel_called:
+                return await operation()
+        raise asyncio.CancelledError
+
+    def cancel(self) -> None:
+        # Task.cancel() bypasses AnyIO shields. If it hits HTTPcore's EOF
+        # close, the response can be marked closed without releasing its slot.
+        self._scope.cancel()
+
+
 async def _run_unless_disconnected(
     operation: Callable[[], Awaitable[_T]], request: Optional[Request],
 ) -> _T:
@@ -634,7 +667,8 @@ async def _run_unless_disconnected(
     if await _client_disconnected(request):
         raise _ClientDisconnected
 
-    task = asyncio.create_task(operation())
+    upstream = _UpstreamTask(operation)
+    task = upstream.task
     try:
         while not task.done():
             done, _ = await asyncio.wait({task}, timeout=0.25)
@@ -646,7 +680,7 @@ async def _run_unless_disconnected(
     except BaseException:
         # Join the cancelled task, including HTTPcore's pool cleanup. A response
         # can arrive in the disconnect/cancellation race; close it, not the pool.
-        task.cancel()
+        upstream.cancel()
         with anyio.CancelScope(shield=True):
             result, = await asyncio.gather(task, return_exceptions=True)
             if isinstance(result, httpx.Response):
@@ -777,7 +811,9 @@ def classify_upstream_error(status_code: int, code: str, message: str) -> str:
 
 
 def _retryable_transport_error(exc: Exception) -> bool:
-    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+    if isinstance(exc, httpx.PoolTimeout):
+        return False
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
         return True
     return RETRY_AMBIGUOUS_ERRORS and isinstance(exc, RETRYABLE_TRANSPORT_ERRORS)
 
@@ -788,7 +824,7 @@ def redact_sensitive(text: str) -> str:
     for secret in (
         PROXY_AUTH_TOKEN, os.environ.get("CODEX_GATEWAY_API_KEY"),
         os.environ.get("AGENTROUTER_API_KEY"), os.environ.get("CODEX_AGENTROUTER_GATEWAY_KEY"),
-        os.environ.get("XINGCHI_API_KEY"),
+        os.environ.get("XINGCHI_API_KEY"), os.environ.get(XINGCHI_ANTHROPIC_KEY_ENV),
         os.environ.get("FREEGG_API_KEY"),
         os.environ.get("EXOSAI_API_KEY"),
     ):
@@ -895,7 +931,7 @@ def sanitize_responses_payload(payload: dict) -> dict:
     # 1. Remove all server-side session pointers
     for state_key in ("previous_response_id", "response_id", "parent_id", "parent_response_id"):
         if state_key in clean_data:
-            logger.info("[Sanitizer] Stripped '%s' (%s)", state_key, clean_data[state_key])
+            logger.info("[Sanitizer] Stripped '%s'", state_key)
             del clean_data[state_key]
 
     # 2. Sanitize input items
@@ -969,6 +1005,7 @@ async def _send_with_transport_retry(
     diagnostics: Optional[UpstreamAttemptDiagnostics] = None,
     request: Optional[Request] = None,
     prepare_headers: Optional[Callable[[], Dict[str, str]]] = None,
+    retry_attempt: bool = False,
 ) -> httpx.Response:
     """
     Send with bounded transport retries; callers can own the budget with max_retries=1.
@@ -986,8 +1023,16 @@ async def _send_with_transport_retry(
                 content=content,
                 extensions={"trace": attempt_diagnostics.trace},
             )
-            resp = await _run_unless_disconnected(lambda: client.send(req, stream=True), request)
+            async def send_attempt():
+                is_retry = attempt > 1 or retry_attempt
+                telemetry.begin_attempt(req.url.host, req.url.path, retry=is_retry)
+                if is_retry:
+                    STATS["upstream_retries_total"] += 1
+                return await client.send(req, stream=True)
+
+            resp = await _run_unless_disconnected(send_attempt, request)
             attempt_diagnostics.status_code = resp.status_code
+            telemetry.upstream_headers(resp.status_code, resp.headers.get("x-request-id") or resp.headers.get("request-id", ""))
             if not stream:
                 attempt_diagnostics.phase = "response_body"
                 await _read_and_close_response(resp, request)
@@ -995,15 +1040,21 @@ async def _send_with_transport_retry(
         except RETRYABLE_TRANSPORT_ERRORS as exc:
             if request is not None and await _client_disconnected(request):
                 raise _ClientDisconnected from None
+            if isinstance(exc, httpx.PoolTimeout):
+                attempt_diagnostics.phase = "pool_acquire"
+                telemetry.note_problem("proxy", "pool_busy", "proxy_upstream_pool_busy", "pool_acquire")
+                STATS["upstream_pool_timeouts_total"] += 1
+                logger.warning("[Proxy Pool Busy] upstream=%s (%s)", httpx.URL(url).host, attempt_diagnostics.summary())
+                raise
+            telemetry.note_problem("transport", "transport_error", type(exc).__name__, attempt_diagnostics.phase)
             if not _retryable_transport_error(exc):
                 raise
             last_exc = exc
             backoff_s = min(attempt * 0.75, 4.0)
             if attempt < max_retries:
-                logger.warning(
-                    "[Transport Retry %d/%d] %s. Reconnecting in %.1fs...",
-                    attempt, max_retries, describe_exception(exc), backoff_s,
-                )
+                telemetry.log_retry(attempt, max_retries - 1, backoff_s, "transport_error",
+                                    stage=attempt_diagnostics.phase, code=type(exc).__name__)
+                logger.warning("[Transport Detail] %s (%s)", describe_exception(exc), attempt_diagnostics.summary())
                 STATS["transport_retries"] += 1
                 if request is None:
                     await asyncio.sleep(backoff_s)
@@ -1018,17 +1069,22 @@ async def _read_and_close_response(resp: httpx.Response, request: Optional[Reque
     """Release the pool connection even when reading an upstream body times out."""
     try:
         return await _run_unless_disconnected(resp.aread, request)
+    except RETRYABLE_TRANSPORT_ERRORS as exc:
+        telemetry.note_problem("transport", "transport_error", type(exc).__name__, "response_body")
+        raise
     finally:
         await _close_upstream_response(resp)
 
 # ----------------------------------------------------------------------------
 # FastAPI Application
 # ----------------------------------------------------------------------------
-def print_startup_summary(
+def startup_summary(
     *, mode: str = "responses", host: str | None = None, port: int | None = None,
     primary_upstream: str | None = None, log_path: str | None = None, control: str = "Ctrl+C",
-) -> None:
-    """Show the actual provider routes, limits, and credential sources without keys."""
+    terminal: TerminalStyle | None = None,
+    framed: bool = True,
+) -> list[str]:
+    """Describe the actual provider routes, limits, and credential sources without keys."""
     primary_fallback = any(os.environ.get(name) for name in ("CODEX_GATEWAY_API_KEY", "AGENTROUTER_API_KEY"))
     providers = (
         ("Primary", primary_upstream or UPSTREAM, "/v1", primary_fallback),
@@ -1036,13 +1092,24 @@ def print_startup_summary(
         ("FreeGG", freegg_proxy.UPSTREAM, "/freegg/v1", bool(os.environ.get("FREEGG_API_KEY"))),
         ("ExosAI", exosai_proxy.UPSTREAM, "/exosai/v1", bool(os.environ.get("EXOSAI_API_KEY"))),
     )
-    lines = build_summary(
+    return build_summary(
         mode=mode, host=host or LISTEN_HOST, port=PORT if port is None else port, providers=providers,
         session_filter="session filter: " + xingchi_proxy.session_filter_status(),
         auth_enabled=bool(PROXY_AUTH_TOKEN), max_body_bytes=MAX_BODY_BYTES,
         max_sse_frame_bytes=MAX_SSE_FRAME_BYTES, connect_timeout_s=CONNECT_TIMEOUT_S,
         read_timeout_s=READ_TIMEOUT_S, log_path=log_path, control=control,
-        version=VERSION,
+        version=VERSION, terminal=terminal, framed=framed,
+    )
+
+
+def print_startup_summary(
+    *, mode: str = "responses", host: str | None = None, port: int | None = None,
+    primary_upstream: str | None = None, log_path: str | None = None, control: str = "Ctrl+C",
+    terminal_width: int | None = None, terminal_color: bool | None = None,
+) -> None:
+    lines = startup_summary(
+        mode=mode, host=host, port=port, primary_upstream=primary_upstream, log_path=log_path,
+        control=control, terminal=terminal_style(terminal_width, terminal_color),
     )
     for line in lines:
         print(line, flush=True)
@@ -1078,7 +1145,7 @@ app = FastAPI(
 app.add_middleware(ProviderModelRouter, max_body_bytes=lambda: MAX_BODY_BYTES, stats=STATS)
 app.add_middleware(
     ProxyRequestGuard, token=lambda: PROXY_AUTH_TOKEN, max_body_bytes=lambda: MAX_BODY_BYTES,
-    upload_timeout_s=lambda: BODY_UPLOAD_TIMEOUT_S, stats=STATS,
+    upload_timeout_s=lambda: BODY_UPLOAD_TIMEOUT_S, stats=STATS, provider_outcomes=PROVIDER_OUTCOMES,
 )
 
 def _filter_headers(
@@ -1115,10 +1182,13 @@ async def health():
     return {
         "status": "ok",
         "proxy": "dev-api-proxy",
+        "pid": os.getpid(),
         "version": VERSION,
         "supported_apis": ["responses"],
         "proxy_auth_enabled": bool(PROXY_AUTH_TOKEN),
         "max_body_bytes": MAX_BODY_BYTES,
+        "pool_timeout_seconds": POOL_TIMEOUT_S,
+        "request_log_version": telemetry.REQUEST_LOG_VERSION,
         "transport_recovery_wait_seconds": MAX_TRANSPORT_RECOVERY_WAIT_S,
         "dns_fallback_active": True,
         "max_images_per_request": MAX_IMAGES_PER_REQUEST,
@@ -1139,7 +1209,7 @@ async def health():
 
 @app.get("/_stats")
 async def stats():
-    return STATS
+    return {**STATS, "provider_outcomes": PROVIDER_OUTCOMES}
 
 @dataclass
 class SSEPrimeResult:
@@ -1150,7 +1220,7 @@ class SSEPrimeResult:
     remainder: bytes = b""
     upstream_response: Optional[httpx.Response] = None
     queue: Optional[asyncio.Queue] = None
-    producer_task: Optional[asyncio.Task] = None
+    producer_task: Optional[_UpstreamTask[None]] = None
     producer_exc: List[Exception] = field(default_factory=list)
     error_code: str = ""
     error_message: str = ""
@@ -1205,17 +1275,23 @@ async def _sse_producer(
         await queue.put(None)
 
 
+def _start_sse_producer(
+    upstream_response: httpx.Response, queue: asyncio.Queue, producer_exc: List[Exception],
+) -> _UpstreamTask[None]:
+    return _UpstreamTask(lambda: _sse_producer(upstream_response, queue, producer_exc))
+
+
 async def _close_sse_producer(
     upstream_response: Optional[httpx.Response],
-    producer_task: Optional[asyncio.Task],
+    producer_task: Optional[_UpstreamTask[None]],
 ) -> None:
     # StreamingResponse cancels an AnyIO scope when the downstream disconnects.
     # Shield both the producer join and close so cancellation cannot strand a
     # connection or leave a queue-blocked producer attached to the shared client.
     with anyio.CancelScope(shield=True):
-        if producer_task is not None and not producer_task.done():
+        if producer_task is not None and not producer_task.task.done():
             producer_task.cancel()
-            await asyncio.gather(producer_task, return_exceptions=True)
+            await asyncio.gather(producer_task.task, return_exceptions=True)
         if upstream_response is not None:
             await _close_upstream_response(upstream_response)
 
@@ -1223,7 +1299,7 @@ async def _close_sse_producer(
 class _UpstreamStreamingResponse(StreamingResponse):
     """Own upstream cleanup even when downstream send fails at a yielded chunk."""
 
-    def __init__(self, content, *, upstream_response: httpx.Response, producer_task: Optional[asyncio.Task], **kwargs):
+    def __init__(self, content, *, upstream_response: httpx.Response, producer_task: Optional[_UpstreamTask[None]], **kwargs):
         super().__init__(content, **kwargs)
         self.upstream_response = upstream_response
         self.producer_task = producer_task
@@ -1285,6 +1361,7 @@ def _parse_sse_frame(raw_frame: bytes) -> Tuple[str, Optional[Dict[str, Any]], s
 
 def _is_terminal_sse_frame(raw_frame: bytes) -> bool:
     event_name, parsed, data_str = _parse_sse_frame(raw_frame)
+    telemetry.observe_event(event_name, parsed, data_str)
     return data_str == "[DONE]" or (
         parsed is not None and event_name in ("response.completed", "response.incomplete", "response.failed", "error")
     )
@@ -1376,7 +1453,7 @@ async def _prime_responses_sse(
         created_grace_s = SSE_PRIME_CREATED_GRACE_S
     queue: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=32)
     producer_exc: List[Exception] = []
-    producer_task = asyncio.create_task(_sse_producer(upstream_response, queue, producer_exc))
+    producer_task = _start_sse_producer(upstream_response, queue, producer_exc)
 
     buf = bytearray()
     primed_chunks: List[bytes] = []
@@ -1506,7 +1583,7 @@ async def _stream_generator(
     primed_chunks: Optional[List[bytes]] = None,
     remainder: bytes = b"",
     queue: Optional[asyncio.Queue] = None,
-    producer_task: Optional[asyncio.Task] = None,
+    producer_task: Optional[_UpstreamTask[None]] = None,
     producer_exc: Optional[List[Exception]] = None,
     ping_interval: float = 15.0,
 ) -> AsyncIterator[bytes]:
@@ -1517,7 +1594,7 @@ async def _stream_generator(
     if queue is None or producer_task is None:
         queue = asyncio.Queue(maxsize=32)
         producer_exc = []
-        producer_task = asyncio.create_task(_sse_producer(upstream_response, queue, producer_exc))
+        producer_task = _start_sse_producer(upstream_response, queue, producer_exc)
 
     last_event_seen = False
     event_buf = bytearray()
@@ -1564,17 +1641,17 @@ async def _stream_generator(
             if producer_exc:
                 logger.warning("[Stream Interrupted] %s", describe_exception(producer_exc[0]))
             err = _producer_stream_error(producer_exc)["error"]
+            telemetry.stream_end("failed", err["code"], err["code"])
             if event_buf:
                 yield b"\n\n"  # Separate any truncated upstream frame from ours.
             yield b"event: error\ndata: " + json.dumps({
                 "type": "error", "code": err["code"], "message": err["message"], "param": None,
             }).encode("utf-8") + b"\n\n"
     except Exception as exc:
+        telemetry.stream_end("failed", "upstream_stream_interrupted")
         logger.warning("[Stream Exception] Upstream SSE connection interrupted: %s", describe_exception(exc))
     finally:
         await _close_sse_producer(upstream_response, producer_task)
-        if not last_event_seen:
-            logger.info("[Stream Finished] Upstream stream ended.")
 
 
 def _clean_response_headers(headers: Mapping[str, str]) -> Dict[str, str]:
@@ -1622,10 +1699,20 @@ def _rate_limit_error_response(
 
 def _shared_cooldown_response() -> JSONResponse:
     remaining_s = max(1, math.ceil(float(_RATE_LIMIT_STATE["cooldown_until"]) - time.monotonic()))
+    telemetry.note_problem("proxy", "shared_cooldown", "rate_limit_exceeded", "cooldown")
     return _rate_limit_error_response(
         None, "Upstream token/request rate-limit cooldown exceeds this request's retry budget. Retry later.",
         "rate_limit_exceeded", remaining_s,
     )
+
+
+def _pool_busy_response() -> JSONResponse:
+    return JSONResponse(status_code=503, headers={"Retry-After": "1"}, content={"error": {
+        "type": "proxy_error",
+        "code": "proxy_upstream_pool_busy",
+        "message": "The local proxy has no available upstream connection. Let active requests finish and retry.",
+        "retryable": True,
+    }})
 
 
 def _transport_error_response(diagnostic: str, retries: int, *, exhausted: bool) -> JSONResponse:
@@ -1660,6 +1747,7 @@ def _content_policy_error_response(
     headers: Mapping[str, str], payload: dict, request_bytes: int,
 ) -> JSONResponse:
     """Explain a rejection without replaying, rewriting, or logging the input."""
+    telemetry.note_problem("upstream", "content_policy", code or "content-blocked")
     request_id = _upstream_request_id(error, message, headers)
     body_error = dict(error)
     body_error.setdefault("code", code or "content-blocked")
@@ -1728,6 +1816,7 @@ async def read_json_payload(request: Request) -> Tuple[Optional[dict], Optional[
         return None, JSONResponse(status_code=400, content={"error": {
             "message": "stream must be a boolean", "type": "invalid_request_error",
         }})
+    telemetry.route_request(model=payload["model"])
     return payload, None
 
 
@@ -1783,15 +1872,16 @@ async def recover_responses_request(
     retry_start = time.monotonic()
     transport_recovery_deadline: Optional[float] = None
     transient_retries = 0
+    request_attempts = 0
     mismatch_attempts = 0
     max_mismatch_retries = 3
     last_failure_response: Optional[Response] = None
     history_error: Optional[Response] = None
 
-    def activate_stateless_fallback(source_label: str, detail: str) -> bool:
+    def activate_stateless_fallback(source_label: str) -> bool:
         nonlocal fallback_active, active_payload, mismatch_attempts, history_error
         STATS["resource_mismatches_caught"] += 1
-        logger.warning("[Resource Mismatch] %s: %s", source_label, redact_sensitive(detail)[:160])
+        logger.warning("[Resource Mismatch] %s", source_label)
         if not fallback_active and body_json is not None:
             clean_payload = sanitize_responses_payload(
                 active_payload if active_payload is not None else body_json
@@ -1820,7 +1910,7 @@ async def recover_responses_request(
             fallback_active = True
             STATS["stateless_fallbacks_applied"] += 1
             active_payload = clean_payload
-            logger.warning("[Recovery] Activating sanitized stateless payload to bypass cross-resource pinning!")
+            logger.info("[Recovery] Retrying with supplied history instead of upstream state")
             return True
         mismatch_attempts += 1
         return mismatch_attempts <= max_mismatch_retries
@@ -1829,11 +1919,17 @@ async def recover_responses_request(
         is_rate_limit: bool,
         resp_hdrs: Mapping[str, str],
         err_msg: str,
-        label: str,
+        stage: str,
+        code: str,
         *, transport_failure: bool = False,
     ) -> Tuple[bool, int]:
         nonlocal transient_retries, transport_recovery_deadline
         now = time.monotonic()
+        reason = ("transport_error" if transport_failure else telemetry.error_reason(
+            code, err_msg, 429 if is_rate_limit else None, default="upstream_transient",
+        ))
+        if not transport_failure:
+            telemetry.note_problem("upstream", reason, code, stage)
         if transport_failure and transport_recovery_deadline is None:
             transport_recovery_deadline = now + MAX_TRANSPORT_RECOVERY_WAIT_S
         if is_rate_limit:
@@ -1859,10 +1955,7 @@ async def recover_responses_request(
 
         wait_s = delay_s
         transient_retries += 1
-        logger.warning(
-            "[%s] Retrying (%d/%d) after %.1fs: %s",
-            label, transient_retries, MAX_TRANSIENT_RETRIES, wait_s, redact_sensitive(err_msg or "")[:140]
-        )
+        telemetry.log_retry(transient_retries, MAX_TRANSIENT_RETRIES, wait_s, reason, stage=stage, code=code)
         ok = await _sleep_unless_disconnected(wait_s, request)
         return ok, suggested_ra
 
@@ -1897,6 +1990,7 @@ async def recover_responses_request(
         diagnostics = UpstreamAttemptDiagnostics()
         try:
             client = get_shared_client()
+            request_attempts += 1
             resp = await _send_with_transport_retry(
                 client,
                 method="POST",
@@ -1905,6 +1999,7 @@ async def recover_responses_request(
                 content=req_content,
                 stream=True,
                 max_retries=1,  # Outer retry loop owns the budget; avoid nested retries.
+                retry_attempt=request_attempts > 1,
                 diagnostics=diagnostics,
                 request=request,
             )
@@ -1915,7 +2010,7 @@ async def recover_responses_request(
 
             if resp.status_code == 200 and "text/event-stream" in content_type.lower():
                 if not body_json.get("stream", False):
-                    await resp.aclose()
+                    await _close_upstream_response(resp)
                     return JSONResponse(status_code=502, content={"error": {
                         "type": "proxy_error", "code": "upstream_protocol_error",
                         "message": "Upstream returned SSE for a non-streaming request",
@@ -1925,10 +2020,6 @@ async def recover_responses_request(
                     _clear_rate_limit_cooldown()
                     if fallback_active or transient_retries > 0 or mismatch_attempts > 0:
                         STATS["successful_recoveries"] += 1
-                        logger.info(
-                            "[Success] Request recovered (fallback=%s, retries=%d)!",
-                            fallback_active, transient_retries + mismatch_attempts
-                        )
                     return RecoveredResponses(response=resp, prime=prime)
 
                 if prime.status == "client_disconnected":
@@ -1939,12 +2030,13 @@ async def recover_responses_request(
                         resp_headers, active_payload, len(req_content),
                     )
                 if prime.status == "fatal_error":
+                    telemetry.note_problem("upstream", prime.error_code or "stream_error", prime.error_code, "sse_precommit")
                     return JSONResponse(status_code=502, content={"error": {
                         "type": "proxy_error", "code": prime.error_code, "message": prime.error_message,
                     }})
 
                 if prime.status == "resource_mismatch":
-                    if activate_stateless_fallback("SSE 200 error", prime.error_message):
+                    if activate_stateless_fallback("SSE 200 error"):
                         await asyncio.sleep((RETRY_DELAY_MS / 1000.0) * max(1, mismatch_attempts))
                         continue
                     if history_error is not None:
@@ -1959,11 +2051,13 @@ async def recover_responses_request(
                 STATS["stream_precommit_retries"] += 1
                 if chat_stats is not None:
                     chat_stats["precommit_retries"] += 1
+                if prime.transport_failure:
+                    telemetry.note_problem("transport", "transport_error", prime.error_code, "sse_precommit")
                 should_retry, suggested_ra = await schedule_transient_wait(
                     is_rl,
                     resp.headers,
                     prime.error_message,
-                    "Rate Limit / SSE" if is_rl else "Stream Pre-Commit",
+                    "sse_precommit", prime.error_code,
                     transport_failure=prime.transport_failure,
                 )
                 if prime.transport_failure:
@@ -1973,12 +2067,11 @@ async def recover_responses_request(
                 if await _client_disconnected(request):
                     return Response(status_code=499)
                 if is_rl:
-                    logger.error("[Forwarding Rate Limit 429] Exhausted retries: %s", redact_sensitive(prime.error_message)[:200])
                     return _rate_limit_error_response(
                         prime.error_payload, prime.error_message, prime.error_code, suggested_ra, resp_headers
                     )
-                logger.error("[Forwarding Stream Error 502] %s", redact_sensitive(prime.error_message)[:200])
                 if prime.transport_failure:
+                    logger.error("[Pre-commit Stream Detail] %s", redact_sensitive(prime.error_message))
                     return _transport_error_response(prime.error_message, transient_retries, exhausted=True)
                 return JSONResponse(
                     status_code=502,
@@ -1996,6 +2089,8 @@ async def recover_responses_request(
                 except Exception:
                     pass
 
+                if parsed_body is not None:
+                    telemetry.note_payload(parsed_body)
                 if parsed_body is not None and (
                     bool(parsed_body.get("error")) or parsed_body.get("status") == "failed"
                     or (isinstance(parsed_body.get("response"), dict) and (
@@ -2005,7 +2100,7 @@ async def recover_responses_request(
                     code, msg, err_obj = _extract_error_fields(parsed_body, "")
                     category = classify_upstream_error(200, code, msg)
                     if category == "resource_mismatch":
-                        if activate_stateless_fallback("JSON 200 error", msg):
+                        if activate_stateless_fallback("JSON 200 error"):
                             continue
                         if history_error is not None:
                             return history_error
@@ -2013,7 +2108,7 @@ async def recover_responses_request(
                     elif category in ("rate_limit", "transient"):
                         is_rl = category == "rate_limit"
                         should_retry, suggested_ra = await schedule_transient_wait(
-                            is_rl, resp.headers, msg, "Rate Limit / JSON" if is_rl else "JSON Error"
+                            is_rl, resp.headers, msg, "json", code,
                         )
                         if should_retry:
                             continue
@@ -2032,7 +2127,6 @@ async def recover_responses_request(
                 _clear_rate_limit_cooldown()
                 if fallback_active or transient_retries > 0 or mismatch_attempts > 0:
                     STATS["successful_recoveries"] += 1
-                    logger.info("[Success] Request recovered!")
                 return RecoveredResponses(response=resp, body=body)
 
             # Non-200 HTTP status
@@ -2047,15 +2141,16 @@ async def recover_responses_request(
                 pass
             code, message, err_obj = _extract_error_fields(parsed_error if isinstance(parsed_error, dict) else None, err_text)
             category = classify_upstream_error(resp.status_code, code, message)
+            if not resp.is_success:
+                telemetry.note_problem("upstream", telemetry.error_reason(code, message, resp.status_code), code, "http")
 
             if category == "resource_mismatch":
-                if activate_stateless_fallback("Upstream 400", err_text):
+                if activate_stateless_fallback("Upstream 400"):
                     if mismatch_attempts > 0:
                         await asyncio.sleep((RETRY_DELAY_MS / 1000.0) * mismatch_attempts)
                     continue
                 if history_error is not None:
                     return history_error
-                logger.error("[Forwarding Error %d] %s", resp.status_code, redact_sensitive(err_text)[:200])
                 return Response(content=err_body, status_code=resp.status_code, headers=resp_headers)
 
             is_http_rl = category == "rate_limit"
@@ -2064,7 +2159,7 @@ async def recover_responses_request(
                     is_http_rl,
                     resp.headers,
                     err_text,
-                    f"Gateway {resp.status_code}",
+                    "http", code,
                 )
                 if should_retry:
                     continue
@@ -2074,7 +2169,6 @@ async def recover_responses_request(
                     return _rate_limit_error_response(None, err_text, "rate_limit_exceeded", suggested_ra, resp_headers)
                 if resp.status_code == 429 and not any(k.lower() == "retry-after" for k in resp_headers):
                     resp_headers["retry-after"] = str(suggested_ra)
-                logger.error("[Forwarding Error %d] %s", resp.status_code, redact_sensitive(err_text)[:200])
                 return Response(content=err_body, status_code=resp.status_code, headers=resp_headers)
 
             STATS["permanent_errors_total"] += 1
@@ -2082,22 +2176,24 @@ async def recover_responses_request(
                 return _content_policy_error_response(
                     resp.status_code, code, message, err_obj, resp_headers, active_payload, len(req_content),
                 )
-            logger.error("[Forwarding Error %d] %s", resp.status_code, redact_sensitive(err_text)[:200])
             return Response(content=err_body, status_code=resp.status_code, headers=resp_headers)
 
         except _ClientDisconnected:
             logger.info("[Client Disconnected] Upstream request cancelled (%s)", diagnostics.summary())
             return Response(status_code=499)
+        except httpx.PoolTimeout:
+            return _pool_busy_response()
         except RETRYABLE_TRANSPORT_ERRORS as exc:
             if await _client_disconnected(request):
                 logger.info("[Client Disconnected] Upstream request cancelled (%s)", diagnostics.summary())
                 return Response(status_code=499)
             diagnostic = describe_exception(exc)
+            telemetry.note_problem("transport", "transport_error", type(exc).__name__, diagnostics.phase)
             logger.error("[Attempt Exception] %s (%s)", diagnostic, diagnostics.summary())
             if not _retryable_transport_error(exc):
                 return _transport_error_response(diagnostic, transient_retries, exhausted=False)
             should_retry, _ = await schedule_transient_wait(
-                False, {}, diagnostic, "Attempt Exception", transport_failure=True,
+                False, {}, diagnostic, "transport", type(exc).__name__, transport_failure=True,
             )
             last_failure_response = _transport_error_response(diagnostic, transient_retries, exhausted=True)
             if should_retry:
@@ -2147,9 +2243,11 @@ async def passthrough_handler(request: Request, path: str):
     except _ClientDisconnected:
         logger.info("[Client Disconnected] Passthrough request cancelled")
         return Response(status_code=499)
+    except httpx.PoolTimeout:
+        return _pool_busy_response()
     except Exception as exc:
         diagnostic = describe_exception(exc)
-        logger.error("[Passthrough Error] %s -> %s: %s", request.method, target_url, diagnostic)
+        logger.error("[Passthrough Error] %s", diagnostic)
         return JSONResponse(
             status_code=502,
             content={"error": {"message": f"Proxy passthrough error: {diagnostic}", "type": "proxy_error"}}
@@ -2159,11 +2257,15 @@ async def passthrough_handler(request: Request, path: str):
 # Main entrypoint
 # ----------------------------------------------------------------------------
 if __name__ == "__main__":
-    import uvicorn
+    from terminal_dashboard import run_server
 
     cli_args = _parse_proxy_cli_args(default_host=LISTEN_HOST, default_port=PORT)
     LISTEN_HOST = cli_args.host
     PORT = cli_args.port
     os.environ["PROXY_PORT"] = str(PORT)
 
-    uvicorn.run(app, host=LISTEN_HOST, port=PORT, timeout_keep_alive=600, log_level="info")
+    raise SystemExit(run_server(
+        app, mode="responses", host=LISTEN_HOST, port=PORT, stats=STATS,
+        summary=lambda style: startup_summary(host=LISTEN_HOST, port=PORT, terminal=style, framed=False),
+        redact=redact_sensitive, dashboard=True if cli_args.dashboard else False if cli_args.no_dashboard else None,
+    ))

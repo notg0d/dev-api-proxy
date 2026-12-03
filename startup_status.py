@@ -3,7 +3,205 @@
 from __future__ import annotations
 
 import ipaddress
+import os
+import shutil
+import sys
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
+
+
+@dataclass(frozen=True, slots=True)
+class TerminalStyle:
+    """Terminal capabilities, independent of the startup configuration."""
+
+    columns: int
+    color: bool = False
+    unicode: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class DashboardStatus:
+    phase: str = "Starting"
+    detail: str = "Waiting for the local listener health check"
+    uptime: float | None = None
+    requests: int = 0
+    active: int = 0
+    retries: int = 0
+    errors: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class TerminalFrame:
+    lines: tuple[str, ...]
+    scroll: int = 0
+
+
+def terminal_style(width: int | None = None, color: bool | None = None) -> TerminalStyle | None:
+    """Use the console layout only on terminals, including launcher-owned pipes."""
+    stream = sys.stdout
+    if stream is None or os.environ.get("TERM") == "dumb":
+        return None
+    if width is None:
+        if not stream.isatty():
+            return None
+        width = shutil.get_terminal_size().columns
+    if width <= 0:
+        return None
+    if color is None:
+        color = os.name != "nt" or bool(os.environ.get("WT_SESSION") or os.environ.get("ANSICON")
+                                          or os.environ.get("TERM", "").startswith("xterm"))
+    unicode_supported = True
+    try:
+        "\u256d\u2500\u256e\u2502\u251c\u2524\u2570\u256f".encode(stream.encoding or "ascii")
+    except (UnicodeEncodeError, LookupError):
+        unicode_supported = False
+    return TerminalStyle(min(width, 108), color and "NO_COLOR" not in os.environ, unicode_supported)
+
+
+def _cell_width(text: str) -> int:
+    return sum(0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in ("W", "F")
+               else 1 for char in text)
+
+
+def _wrap_line(text: str, columns: int) -> list[str]:
+    """Wrap without clipping URLs, paths, combining marks, or wide characters."""
+    lines = []
+    while _cell_width(text) > columns:
+        used = 0
+        end = 0
+        for index, char in enumerate(text):
+            used += _cell_width(char)
+            if used > columns:
+                break
+            end = index + 1
+        if not end:
+            end = 1
+        space = text.rfind(" ", 0, end + 1)
+        cut = space if space > 0 and text[:space].strip() else end
+        lines.append(text[:cut].rstrip())
+        text = "  " + text[cut:].lstrip() if columns > 4 else text[cut:].lstrip()
+    return [*lines, text]
+
+
+def _render_terminal(
+    lines: list[str], style: TerminalStyle, *, max_rows: int | None = None,
+    scroll: int = 0, footer: Sequence[str] = (),
+) -> TerminalFrame:
+    """Frame the shared summary; leave normal terminal scrolling and input alone."""
+    columns = max(4, style.columns - 2)
+    framed = columns >= 24
+    inner = columns - 4 if framed else columns
+    top_left, top_right, bottom_left, bottom_right, horizontal, vertical, left, right = (
+        ("\u256d", "\u256e", "\u2570", "\u256f", "\u2500", "\u2502", "\u251c", "\u2524")
+        if style.unicode else ("+", "+", "+", "+", "-", "|", "+", "+")
+    )
+    reset = "\x1b[0m" if style.color else ""
+    border = "\x1b[2m" if style.color else ""
+    heading = "\x1b[1;36m" if style.color else ""
+    output = [""]
+    start = 0
+
+    def rule(start: str, end: str) -> str:
+        return f"  {border}{start}{horizontal * (columns - 2)}{end}{reset}"
+
+    def row(text: str, emphasis: bool = False) -> None:
+        text = "".join(char if char.isprintable() else " " for char in text)
+        for wrapped in _wrap_line(text, inner):
+            ink = heading if emphasis else ""
+            value = f"{ink}{wrapped}{reset}" if ink else wrapped
+            if framed:
+                padding = " " * (inner - _cell_width(wrapped))
+                output.append(f"  {border}{vertical}{reset} {value}{padding} {border}{vertical}{reset}")
+            else:
+                output.append(value)
+
+    if framed:
+        output.append(rule(top_left, top_right))
+    row(lines[1].strip(), emphasis=True)
+    if framed:
+        output.append(rule(left, right))
+    body_start = len(output)
+    for line in lines[3:-1]:
+        is_heading = line.startswith("  ") and not line.startswith("   ")
+        row(line[4:] if line.startswith("    ") else line.strip(), emphasis=is_heading)
+    footer_start = len(output)
+    for line in footer:
+        row(line)
+    footer_rows = output[footer_start:]
+    del output[footer_start:]
+    if max_rows is not None:
+        capacity = max(1, max_rows - body_start - len(footer_rows) - (2 if framed else 1))
+        content = output[body_start:]
+        start = min(max(0, scroll), max(0, len(content) - capacity))
+        output[body_start:] = content[start:start + capacity]
+    output.extend(footer_rows)
+    if framed:
+        output.append(rule(bottom_left, bottom_right))
+    output.append("")
+    return TerminalFrame(tuple(output), start)
+
+
+def build_dashboard(
+    *, mode: str, version: str, base_url: str, status: DashboardStatus, terminal: TerminalStyle,
+    rows: int, view: str = "dashboard", logs: Sequence[str] = (),
+    configuration: Sequence[str] = (), scroll: int = 0,
+) -> TerminalFrame:
+    """Render one bounded viewport; shortcuts remain visible when content scrolls."""
+    uptime = "Waiting" if status.uptime is None else f"{int(status.uptime) // 3600:02d}:{int(status.uptime) // 60 % 60:02d}:{int(status.uptime) % 60:02d}"
+    body = [f"    Status       {status.phase}", f"    {status.detail}"]
+    if view == "health" and rows < 22:
+        body = [
+            f"    Status       {status.phase}", f"    Health       {base_url}/_health",
+            "    Identity     verified" if status.phase == "Ready" else "    Identity     unverified",
+            "    APIs         Responses + Chat" if mode == "combined" else "    API          Responses",
+            "    Providers    Xingchi/FreeGG/ExosAI", f"    Uptime       {uptime}",
+        ]
+    elif view == "health":
+        body.extend([
+            "", "  Listener health", f"    Health       {base_url}/_health",
+            f"    Identity     {'dev-api-proxy (verified)' if status.phase == 'Ready' else 'Not currently verified'}",
+            f"    API          {'Responses + Chat Completions' if mode == 'combined' else 'Responses'}",
+            "    Provider APIs /xingchi/v1, /freegg/v1, /exosai/v1",
+            f"    Uptime       {uptime}", "",
+            "    Checks the local listener; provider availability is not tested.",
+        ])
+    elif view in ("logs", "log_detail"):
+        body.extend(["", "  Recent logs" if view == "logs" else "  Log details", "    L toggles details"])
+        body.extend((f"    {line}" for line in logs) if logs else ("    No log entries yet",))
+    elif view == "config":
+        body.extend(["", *configuration[3:-1]])
+    elif rows < 22:
+        body.extend([
+            f"    Listen       {base_url}",
+            "    APIs         Responses + Chat" if mode == "combined" else "    API          Responses",
+            "    Providers    Xingchi/FreeGG/ExosAI",
+            f"    Uptime       {uptime}",
+            f"    Requests     {status.requests:,}  Active {status.active:,}",
+            f"    Retries      {status.retries:,}  HTTP errors {status.errors:,}",
+        ])
+    else:
+        body.extend([
+            f"    Listen       {base_url}",
+            f"    Primary API  {'Responses + Chat Completions' if mode == 'combined' else 'Responses'}",
+            "    Provider APIs /xingchi/v1, /freegg/v1, /exosai/v1",
+            "", "  Live traffic",
+            f"    Uptime       {uptime}", f"    Requests     {status.requests:,}",
+            f"    Active       {status.active:,}", f"    Retries      {status.retries:,}",
+            f"    HTTP errors  {status.errors:,}", "",
+            "    Traffic excludes health and stats checks.",
+        ])
+    keys = ["", "D Dashboard  H Health  L Logs  C Config", "J/K Scroll   Q Stop   Ctrl+C Stop"]
+    if rows < 12:
+        compact = [f"dev-api-proxy | {status.phase}", f"Requests {status.requests}  Errors {status.errors}"]
+        wrapped = [part for line in compact for part in _wrap_line(line, max(4, terminal.columns))]
+        return TerminalFrame(tuple(wrapped[:max(0, rows - 1)] + ["Q / Ctrl+C Stop"[:terminal.columns]]))
+    title_mode = "All APIs" if mode == "combined" else mode
+    return _render_terminal(
+        ["", f"  dev-api-proxy | {title_mode} | v{version}", "", *body, ""], terminal,
+        max_rows=rows, scroll=scroll, footer=keys,
+    )
 
 
 def format_bytes(size: int) -> str:
@@ -31,11 +229,13 @@ def display_url(raw: str) -> str:
 
 
 def build_summary(
-    *, mode: str, host: str, port: int, providers, session_filter: str,
+    *, mode: str, host: str, port: int, providers: Sequence[tuple[str, str, str, bool]], session_filter: str,
     auth_enabled: bool, max_body_bytes: int, max_sse_frame_bytes: int,
     connect_timeout_s: float, read_timeout_s: float, log_path: str | None = None,
     control: str = "Ctrl+C",
     version: str | None = None,
+    terminal: TerminalStyle | None = None,
+    framed: bool = True,
 ) -> list[str]:
     """Return lines containing only public configuration and credential presence."""
     host = host.strip().strip("[]") or "127.0.0.1"
@@ -49,30 +249,42 @@ def build_summary(
     probe_base = f"http://{probe_url_host}:{port}"
     bind_note = "loopback only" if loopback else "firewall required"
     apis = "Responses + Chat Completions" if mode == "combined" else "Responses"
+    provider_row = "    {:<12} {:<12} {:<17} {}"
+    session_status, *session_details = session_filter.split("; ")
+    detail_indent = "      " if terminal is not None and terminal.columns < 88 else "                 "
     lines = [
         "",
         f"  dev-api-proxy | {mode}",
-        *([f"  Version      {version}"] if version else []),
-        f"  Listen       http://{url_host}:{port} ({bind_note})",
-        f"  Primary API  {apis}",
-        "  Transport    HTTP + SSE (no WebSockets)",
+        "  " + "-" * 72,
+        *([f"    Version      {version}"] if version else []),
+        f"    Listen       http://{url_host}:{port} ({bind_note})",
+        f"    Primary API  {apis}",
+        "    Transport    HTTP + SSE (no WebSockets)",
         "",
-        "  Upstreams    URL | local API base | credentials",
+        "  Provider routes",
+        *([provider_row.format("Provider", "Local path", "Key source", "Upstream")]
+          if terminal is None or terminal.columns >= 88 else []),
     ]
     for name, upstream, route, fallback_present in providers:
-        credentials = "client key or configured fallback" if fallback_present else "client key"
-        lines.append(f"    {name:<10} {display_url(upstream)} | {route} | {credentials}")
+        key_source = "client/fallback" if fallback_present else "client"
+        if terminal is not None and terminal.columns < 88:
+            lines.extend([f"    {name}  {route}  [{key_source}]", f"      {display_url(upstream)}"])
+        else:
+            lines.append(provider_row.format(name, route, key_source, display_url(upstream)))
     lines.extend([
         "",
-        f"  Xingchi      {session_filter}",
-        f"  Local auth   {'enabled (X-Proxy-Token required)' if auth_enabled else 'disabled'}",
-        f"  Limits       upload {format_bytes(max_body_bytes)}; SSE frame {format_bytes(max_sse_frame_bytes)}",
-        f"  Timeouts     connect {connect_timeout_s:g}s; read {read_timeout_s:g}s",
+        "  Runtime settings",
+        f"    Local auth   {'enabled (X-Proxy-Token required)' if auth_enabled else 'disabled'}",
+        f"    Limits       upload {format_bytes(max_body_bytes)}; SSE frame {format_bytes(max_sse_frame_bytes)}",
+        f"    Timeouts     connect {connect_timeout_s:g}s; read {read_timeout_s:g}s",
+        f"    Xingchi      {session_status}",
+        *(f"{detail_indent}{detail}" for detail in session_details),
         "",
-        f"  Health       {probe_base}/_health",
-        f"  Stats        {probe_base}/_stats",
+        "  Diagnostics",
+        f"    Health       {probe_base}/_health",
+        f"    Stats        {probe_base}/_stats",
     ])
     if log_path:
-        lines.append(f"  Log          {log_path}")
-    lines.extend([f"  Control      {control}", ""])
-    return lines
+        lines.append(f"    Log          {log_path}")
+    lines.extend([f"    Control      {control}", ""])
+    return list(_render_terminal(lines, terminal).lines) if terminal is not None and framed else lines

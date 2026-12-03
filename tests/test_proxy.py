@@ -242,7 +242,7 @@ class ProxyRecoveryTests(unittest.IsolatedAsyncioTestCase):
         _reset_proxy_for_test(mock)
 
         transport = httpx.ASGITransport(app=proxy.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8788") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8789") as client:
             r = await client.post("/v1/responses", json={"model": "gpt-6.1-sol", "input": "hi", "stream": True})
 
         self.assertEqual(r.status_code, 200)
@@ -265,7 +265,7 @@ class ProxyRecoveryTests(unittest.IsolatedAsyncioTestCase):
         _reset_proxy_for_test(mock, {"SSE_PRIME_CREATED_GRACE_S": 0.12})
 
         transport = httpx.ASGITransport(app=proxy.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8788") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8789") as client:
             r = await client.post("/v1/responses", json={"model": "gpt-6.1-sol", "input": "think", "stream": True})
 
         self.assertEqual(r.status_code, 200)
@@ -296,7 +296,7 @@ class ProxyRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "stream": True,
         }
         transport = httpx.ASGITransport(app=proxy.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8788") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8789") as client:
             r = await client.post("/v1/responses", json=payload)
 
         self.assertEqual(r.status_code, 200)
@@ -314,7 +314,7 @@ class ProxyRecoveryTests(unittest.IsolatedAsyncioTestCase):
         _reset_proxy_for_test(mock)
 
         transport = httpx.ASGITransport(app=proxy.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8788") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8789") as client:
             r = await client.post("/v1/responses", json={"model": "gpt-6.1-sol", "input": "hi", "stream": True})
 
         self.assertEqual(r.status_code, 200)
@@ -329,7 +329,7 @@ class ProxyRecoveryTests(unittest.IsolatedAsyncioTestCase):
         _reset_proxy_for_test(mock, {"MAX_TRANSIENT_RETRIES": 2})
 
         transport = httpx.ASGITransport(app=proxy.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8788") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8789") as client:
             r = await client.post("/v1/responses", json={"model": "gpt-6.1-sol", "input": "hi", "stream": True})
 
         self.assertEqual(r.status_code, 429)
@@ -345,7 +345,7 @@ class ProxyRecoveryTests(unittest.IsolatedAsyncioTestCase):
         _reset_proxy_for_test(mock)
 
         transport = httpx.ASGITransport(app=proxy.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8788") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8789") as client:
             r = await client.post("/v1/responses", json={"model": "gpt-6.1-sol", "input": "hi", "stream": True})
 
         self.assertEqual(r.status_code, 200)
@@ -359,7 +359,7 @@ class ProxyRecoveryTests(unittest.IsolatedAsyncioTestCase):
         _reset_proxy_for_test(mock, {"MAX_TRANSIENT_RETRIES": 2})
 
         transport = httpx.ASGITransport(app=proxy.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8788") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8789") as client:
             r = await client.post("/v1/responses", json={"model": "gpt-6.1-sol", "input": "hi", "stream": True})
 
         self.assertEqual(r.status_code, 429)
@@ -381,7 +381,7 @@ class ProxyRecoveryTests(unittest.IsolatedAsyncioTestCase):
         _reset_proxy_for_test(mock, {"RECOVERY_STAGGER_S": 0.12, "RATE_LIMIT_BASE_DELAY_S": 0.08})
 
         transport = httpx.ASGITransport(app=proxy.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8788") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8789") as client:
             r1, r2 = await asyncio.gather(
                 client.post("/v1/responses", json={"model": "gpt-6.1-sol", "input": "a", "stream": True}),
                 client.post("/v1/responses", json={"model": "gpt-6.1-sol", "input": "b", "stream": True}),
@@ -517,12 +517,12 @@ class TestUpdaterAndHeadlessService(unittest.TestCase):
         uv_host, uv_port = proxy._extract_uvicorn_bind_overrides(
             ["uvicorn", "proxy:app", "--host", "0.0.0.0", "--port", "9012"],
             "127.0.0.1",
-            8788,
+            8789,
         )
         self.assertEqual((uv_host, uv_port), ("0.0.0.0", 9012))
         self.assertEqual(
-            proxy._extract_uvicorn_bind_overrides(["unittest", "--port", "1234"], "127.0.0.1", 8788),
-            ("127.0.0.1", 8788),
+            proxy._extract_uvicorn_bind_overrides(["unittest", "--port", "1234"], "127.0.0.1", 8789),
+            ("127.0.0.1", 8789),
         )
 
         root = Path(proxy.__file__).resolve().parent

@@ -22,7 +22,8 @@ foreach ($file in @('start-proxy.ps1', 'install-autostart.ps1', 'uninstall-autos
     $selection = @($ast.EndBlock.Statements | Where-Object {
         ($_ -is [System.Management.Automation.Language.IfStatementAst] -and
          $_.Extent.Text.Contains('$Mode -eq ''combined''') -and
-         $_.Extent.Text.Contains('$PSBoundParameters.ContainsKey(''Port'')')) -or
+         ($_.Extent.Text.Contains('$PSBoundParameters.ContainsKey(''Port'')') -or
+          $_.Extent.Text.Contains('$PSBoundParameters.ContainsKey(''TaskName'')'))) -or
         ($_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and
          $_.Left.Extent.Text -eq '$appModule')
     })
@@ -40,15 +41,15 @@ foreach ($file in @('start-proxy.ps1', 'install-autostart.ps1', 'uninstall-autos
     $default = & $selectMode
     $combined = & $selectMode -Mode combined
     $custom = & $selectMode -Mode combined -Port 9001
-    Assert-Equal $default.Port 8788 "$file default port"
-    Assert-Equal $default.Mode 'responses' "$file default mode"
+    Assert-Equal $default.Port 8789 "$file default port"
+    Assert-Equal $default.Mode 'combined' "$file default mode"
     Assert-Equal $combined.Port 8789 "$file combined port"
     Assert-Equal $custom.Port 9001 "$file custom port"
     if ($file -eq 'start-proxy.ps1') {
-        Assert-Equal $default.App 'proxy:app' 'Responses worker'
+        Assert-Equal $default.App 'chat_proxy:app' 'Combined worker'
         Assert-Equal $combined.App 'chat_proxy:app' 'Combined worker'
     } else {
-        Assert-Equal $default.TaskName 'AgentRouterCodexProxy' "$file default task"
+        Assert-Equal $default.TaskName 'AgentRouterCombinedProxy' "$file default task"
         Assert-Equal $combined.TaskName 'AgentRouterCombinedProxy' "$file combined task"
         $customTask = & $selectMode -Mode combined -TaskName 'CustomProxy'
         Assert-Equal $customTask.TaskName 'CustomProxy' "$file custom task"
@@ -110,6 +111,25 @@ $script:HealthFixture.proxy = 'dev-api-proxy'
 $script:HealthFixture.listen = '0.0.0.0:8789'
 Assert-Equal (Test-OurProxy -OnPort 8789) $false 'Different bind address rejected'
 Write-Output 'Launcher health capability checks OK'
+
+# Exercise only the uninstall identity probe; never execute task or process cleanup.
+$uninstallProbe = @($asts['uninstall-autostart.ps1'].EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.TryStatementAst] -and
+    $_.Body.Extent.Text.Contains('Invoke-RestMethod')
+})
+Assert-Equal $uninstallProbe.Count 1 'Uninstall health probe count'
+$probeUninstall = [scriptblock]::Create('param($Mode, $Port) $isOurs = $false' + "`n" +
+    $uninstallProbe[0].Extent.Text + "`n" + '$isOurs')
+$script:HealthFixture = [pscustomobject]@{
+    status = 'ok'; proxy = 'dev-api-proxy'; listen = '127.0.0.1:8789'
+    supported_apis = @('responses', 'chat.completions')
+}
+Assert-Equal (& $probeUninstall -Mode responses -Port 8789) $false 'Responses uninstall leaves combined worker alone'
+Assert-Equal (& $probeUninstall -Mode combined -Port 8789) $true 'Combined uninstall accepts combined worker'
+$script:HealthFixture.supported_apis = @('responses')
+Assert-Equal (& $probeUninstall -Mode combined -Port 8789) $false 'Combined uninstall leaves Responses worker alone'
+Assert-Equal (& $probeUninstall -Mode responses -Port 8789) $true 'Responses uninstall accepts Responses worker'
+Write-Output 'Uninstall mode isolation checks OK'
 
 # Exercise the env loader with an isolated temporary file and restore the
 # caller's process environment. The fixture contains no real credentials.

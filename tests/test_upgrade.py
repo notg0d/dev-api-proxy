@@ -289,9 +289,9 @@ class SharedRecoverySafetyTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result.status_code, 502)
                     self.assertEqual(len(self.calls), start + 1)
 
-    async def test_conservative_mode_still_retries_connect_and_pool_failures(self):
+    async def test_conservative_mode_still_retries_connect_failures(self):
         with patch.object(proxy, "RETRY_AMBIGUOUS_ERRORS", False):
-            for error in (httpx.ConnectError("connect"), httpx.ConnectTimeout("connect"), httpx.PoolTimeout("pool")):
+            for error in (httpx.ConnectError("connect"), httpx.ConnectTimeout("connect")):
                 start = len(self.calls)
                 self.script.extend([error, complete()])
                 result = await self.local.post("/v1/responses", json=self.body("responses"))
@@ -458,7 +458,7 @@ class ConfigurationAndServiceTests(unittest.TestCase):
             self.assertEqual(proxy._positive_setting("PROXY_MAX_BODY_BYTES", "20971520", integer=True), 1073741824)
 
     def test_inherited_body_limit_is_retained_without_local_entry(self):
-        for local_config in ("", "# PROXY_MAX_BODY_BYTES=1073741824\nPROXY_PORT=8788\n"):
+        for local_config in ("", "# PROXY_MAX_BODY_BYTES=1073741824\nPROXY_PORT=8789\n"):
             with self.subTest(local_config=local_config), \
                     patch.dict(os.environ, {"PROXY_MAX_BODY_BYTES": "67108864"}, clear=True), \
                     patch.object(proxy.os.path, "exists", return_value=True), \
@@ -489,13 +489,17 @@ class ConfigurationAndServiceTests(unittest.TestCase):
 
     def test_modes_select_matching_workers_and_ports(self):
         with patch.dict(os.environ, {}, clear=True):
-            for mode, port, module in (("responses", 8788, "proxy:app"), ("combined", 8789, "chat_proxy:app")):
+            for mode, port, module in (("responses", 8789, "proxy:app"), ("combined", 8789, "chat_proxy:app")):
                 args = service._parse_args(["--mode", mode])
                 self.assertEqual(args.port, port)
                 self.assertIn(module, service._worker_command("python", args))
-            self.assertEqual(service._parse_args([]).mode, "responses")
+                command = service._worker_command("python", args)
+                self.assertEqual(command[command.index("--timeout-graceful-shutdown") + 1], str(service.SHUTDOWN_GRACE_S))
+            self.assertEqual(service._parse_args([]).mode, "combined")
+            self.assertEqual(service._parse_args([]).port, 8789)
         with patch.dict(os.environ, {"PROXY_PORT": "9111", "CHAT_PROXY_PORT": "9222"}):
-            self.assertEqual(service._parse_args([]).port, 9111)
+            self.assertEqual(service._parse_args([]).port, 9222)
+            self.assertEqual(service._parse_args(["--mode", "responses"]).port, 9111)
             self.assertEqual(service._parse_args(["--mode", "combined"]).port, 9222)
             self.assertEqual(service._parse_args(["--mode", "combined", "--port", "9333"]).port, 9333)
 

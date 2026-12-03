@@ -83,6 +83,98 @@ Use OpenCode's supported credential and service-environment controls, not direct
 
 References: [OpenCode providers](https://opencode.ai/docs/providers), [configuration](https://opencode.ai/docs/config), and [credential storage](https://opencode.ai/docs/cli/providers).
 
+## OMO Responses
+
+In `~/.omo/agent/models.json`, keep separate providers with `api: "openai-responses"`.
+Use `baseUrl: "http://127.0.0.1:8789/v1"` for the primary server.
+Use `baseUrl: "http://127.0.0.1:8789/xingchi/v1"` for Xingchi.
+A model can have the same name in both providers. The selected route determines which provider receives the request.
+See [the request log](transport-reliability.md#request-logs) to verify the actual provider and upstream host.
+
+## Xingchi Claude in OpenCode, OMO, and Claude Code
+
+Check `/xingchi/v1/models` for the standard catalog and `/xingchi/antigravity/v1/models`
+for the Antigravity catalog. A listed model does not guarantee inference access with your key.
+Use the exact provider ID, including any effort suffix. Do not substitute one Opus version for another.
+
+For the root Messages paths, configure `XINGCHI_ANTHROPIC_API_KEY` on the proxy if
+Xingchi issued you a separate Claude key, then restart the worker. Leave `XINGCHI_API_KEY`
+as the GPT key; it also covers Messages if both APIs use one shared key.
+Use `xingchi/<model>` for the standard endpoint or `xingchi/antigravity/<model>` for Antigravity.
+A client that requires an Anthropic credential can use the placeholder `local-proxy`: the
+proxy strips client credentials for root aliases and uses its own Xingchi key. Use only a
+loopback listener for this setup, and send `X-Proxy-Token` separately if local auth is enabled.
+
+| Client | Configuration and base URL | Model field |
+| --- | --- | --- |
+| OpenCode V2 | Add a separate `providers` entry with `package: "@opencode/ai/providers/anthropic-compatible"` and `settings.baseURL: "http://127.0.0.1:8789/v1"`. Set `settings.apiKey` to the loopback placeholder. | Set the model's `modelID` to the qualified ID; keep the picker key short. |
+| OMO | Add a separate provider in `~/.omo/agent/models.json` with `api: "anthropic-messages"` and `baseUrl: "http://127.0.0.1:8789"`. Set its `apiKey` to the placeholder. | Set each model's `upstreamModelId` to the qualified ID. |
+| Claude Code | Set `ANTHROPIC_BASE_URL` to `http://127.0.0.1:8789` and `ANTHROPIC_AUTH_TOKEN` to the placeholder in the `env` block of `~/.claude/settings.json`. | Add rows with qualified IDs to `modelPicker.options`, or pass a qualified ID to `claude --model`. |
+
+In all three clients, send `X-Proxy-Model-Routing: 1` so an undecodable body or an unqualified
+model fails locally instead of reaching the primary endpoint. Use provider `headers` in OpenCode and OMO, or
+`ANTHROPIC_CUSTOM_HEADERS: "X-Proxy-Model-Routing: 1"` in Claude Code's `env` block.
+The default launcher serves both primary APIs on port `8789`.
+See the [Claude Code gateway setup](https://code.claude.com/docs/en/llm-gateway-connect)
+and [model configuration](https://code.claude.com/docs/en/model-config) for picker details.
+
+### Claude Code-only Xingchi keys
+
+`本站 Claude 模型仅支持 Claude Code 客户端使用` means Xingchi requires the Claude Code
+client. The direct Anthropic adapters in the table above do not run Claude Code.
+Use Claude Code itself or a client adapter that runs the real Claude Code executable.
+Combined mode serves Claude Code, Responses, and Chat from the same port (`8789` by default).
+Xingchi can still restrict which integrations it accepts. The proxy does not manufacture
+client identity and does not rewrite the caller's User-Agent or session metadata on Xingchi Messages routes.
+
+- **OpenCode V2:** Use the built-in [`claude-agent` provider](https://opencode.ai/docs/claude-agent).
+  Add a model under `providers.claude-agent.models`, for example:
+
+  ```json
+  "xingchi-opus-5-5-medium": {
+    "name": "Xingchi Opus 5.5 Medium (Claude Code)",
+    "modelID": "xingchi/antigravity/claude-opus-5-5-medium",
+    "settings": {
+      "baseURL": "http://127.0.0.1:8789",
+      "authToken": "local-proxy"
+    },
+    "headers": { "X-Proxy-Model-Routing": "1" }
+  }
+  ```
+
+- **OMO:** Use the built-in `anthropic-subscription` provider with its Claude Agent SDK,
+  not a separate provider ID with the same API type. Add a model under
+  `providers.anthropic-subscription.models` in `~/.omo/agent/models.json`:
+
+  ```json
+  {
+    "id": "xingchi-opus-5-5-medium",
+    "name": "Xingchi Opus 5.5 Medium (Claude Code)",
+    "upstreamModelId": "xingchi/antigravity/claude-opus-5-5-medium",
+    "api": "claude-sdk-oauth",
+    "baseUrl": "http://127.0.0.1:8789",
+    "contextWindow": 200000,
+    "maxTokens": 32000,
+    "input": ["text", "image"]
+  }
+  ```
+
+  In a dedicated shell without other Claude authentication overrides, opt in to the
+  SDK's ambient connection for this session. The placeholder is not an Anthropic or Xingchi credential.
+
+  ```powershell
+  $env:ANTHROPIC_AUTH_TOKEN = 'local-proxy'
+  $env:ANTHROPIC_CUSTOM_HEADERS = 'X-Proxy-Model-Routing: 1'
+  $env:SENPI_CLAUDE_SDK_OAUTH_ENABLED = '1'
+  $env:SENPI_CLAUDE_SDK_OAUTH_TOKEN_INJECTION = 'ambient'
+  omo --provider anthropic-subscription --model xingchi-opus-5-5-medium --no-model-fallback
+  ```
+
+Keep `XINGCHI_ANTHROPIC_API_KEY` on the proxy. If local authentication is enabled, add
+`X-Proxy-Token` to the adapter's local headers without placing it in shared config.
+An error from Xingchi after these changes is an upstream admission decision, not proof
+that the adapter sent a direct Anthropic request.
+
 ## ChatGPT desktop and Codex
 
 The current ChatGPT desktop app uses the Codex backend.

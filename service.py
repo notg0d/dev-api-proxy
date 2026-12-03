@@ -29,6 +29,7 @@ from typing import Any, Optional
 import updater
 
 ROOT = Path(__file__).resolve().parent
+SHUTDOWN_GRACE_S = 5
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 _DETACHED_PROCESS = 0x00000008 if sys.platform == "win32" else 0
 _CREATE_NEW_PROCESS_GROUP = 0x00000200 if sys.platform == "win32" else 0
@@ -286,7 +287,7 @@ def _remove_pid_file(pid_path: Path) -> None:
 
 def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Headless background supervisor for dev-api-proxy for OpenCode.")
-    parser.add_argument("--mode", choices=("responses", "combined"), default="responses")
+    parser.add_argument("--mode", choices=("responses", "combined"), default="combined")
     parser.add_argument(
         "--host",
         default="127.0.0.1",
@@ -299,7 +300,7 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--skip-start-update", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.port is None:
-        port_name, default = ("CHAT_PROXY_PORT", "8789") if args.mode == "combined" else ("PROXY_PORT", "8788")
+        port_name, default = ("CHAT_PROXY_PORT", "8789") if args.mode == "combined" else ("PROXY_PORT", "8789")
         try:
             args.port = int(os.environ.get(port_name, default))
         except ValueError:
@@ -314,7 +315,8 @@ def _worker_command(worker_python: str, args: argparse.Namespace) -> list[str]:
     module = "chat_proxy:app" if args.mode == "combined" else "proxy:app"
     return [
         worker_python, "-m", "uvicorn", module, "--host", args.host, "--port", str(args.port),
-        "--timeout-keep-alive", "600", "--log-level", "warning", "--no-access-log",
+        "--timeout-keep-alive", "600", "--timeout-graceful-shutdown", str(SHUTDOWN_GRACE_S),
+        "--log-level", "warning", "--no-access-log",
     ]
 
 
