@@ -174,7 +174,10 @@ def _probe_our_health(
             required = {"responses", "chat.completions"} if mode == "combined" else {"responses"}
             apis = data.get("supported_apis")
             apis_ok = mode is None or (isinstance(apis, list) and all(api in apis for api in required))
-            return identity_ok and apis_ok and data.get("status") == "ok" and data.get("listen") == f"{host}:{port}"
+            expected_cap = int(os.environ.get("PROXY_MAX_CONCURRENT_REQUESTS", "0"))
+            active_cap = data.get("max_concurrent_requests", 0)
+            cap_ok = expected_cap >= 0 and type(active_cap) is int and active_cap == expected_cap
+            return identity_ok and apis_ok and cap_ok and data.get("status") == "ok" and data.get("listen") == f"{host}:{port}"
     except (urllib.error.URLError, OSError, ValueError):
         return False
 
@@ -337,7 +340,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 0
         logger.write(
             "fail ",
-            f"port {args.port} is already occupied (not matching {args.host}:{args.port}) -- leaving it untouched",
+            f"port {args.port} does not match the requested address, API mode, or concurrency cap -- "
+            "stop the existing proxy after active requests finish, then restart; leaving it untouched",
         )
         return 2
 

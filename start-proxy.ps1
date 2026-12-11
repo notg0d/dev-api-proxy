@@ -125,6 +125,12 @@ function Import-ProxyEnvironment {
 }
 
 $expectedBodyLimit = Import-ProxyEnvironment -EnvFile (Join-Path $root '.env')
+$concurrencyLimitValue = [Environment]::GetEnvironmentVariable('PROXY_MAX_CONCURRENT_REQUESTS')
+if ($null -eq $concurrencyLimitValue) { $concurrencyLimitValue = '0' }
+$expectedConcurrencyLimit = 0L
+if (-not [long]::TryParse($concurrencyLimitValue, [ref]$expectedConcurrencyLimit) -or $expectedConcurrencyLimit -lt 0) {
+    throw 'PROXY_MAX_CONCURRENT_REQUESTS must be zero or a positive integer.'
+}
 
 # ---------------------------------------------------------------------------
 # Fast single-instance guard.
@@ -166,7 +172,9 @@ function Get-OurProxyHealth {
 function Test-OurProxy {
     param([int]$OnPort, [string]$OnHost = '127.0.0.1')
     $health = Get-OurProxyHealth -OnPort $OnPort -OnHost $OnHost
-    return ($null -ne $health -and $health.max_body_bytes -eq $expectedBodyLimit)
+    $activeConcurrencyLimit = if ($null -ne $health.max_concurrent_requests) { $health.max_concurrent_requests } else { 0L }
+    return ($null -ne $health -and $health.max_body_bytes -eq $expectedBodyLimit -and
+        $activeConcurrencyLimit -eq $expectedConcurrencyLimit)
 }
 
 function Get-PortOwners {
@@ -196,6 +204,12 @@ if ($owners.Count -gt 0) {
         if ($health.max_body_bytes -ne $expectedBodyLimit) {
             Write-Err "Proxy on ${BindHost}:${Port} uses an upload limit of $($health.max_body_bytes) bytes (configured: $expectedBodyLimit bytes)."
             Write-Err 'Stop the existing proxy, then run this launcher again.'
+            exit 3
+        }
+        $activeConcurrencyLimit = if ($null -ne $health.max_concurrent_requests) { $health.max_concurrent_requests } else { 0L }
+        if ($activeConcurrencyLimit -ne $expectedConcurrencyLimit) {
+            Write-Err "Proxy on ${BindHost}:${Port} uses a concurrency cap of $activeConcurrencyLimit (configured: $expectedConcurrencyLimit)."
+            Write-Err 'Stop the existing proxy after active requests finish, then run this launcher again.'
             exit 3
         }
         Write-Ok "Using the proxy already running on ${BindHost}:${Port} (PID $($owners -join ', '))."

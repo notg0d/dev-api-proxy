@@ -62,7 +62,7 @@ def complete():
 
 
 class RequestGuardTests(unittest.IsolatedAsyncioTestCase):
-    async def run_guard(self, messages, *, headers=(), path="/v1/responses", method="POST", token="", limit=8, timeout=0.05):
+    async def run_guard(self, messages, *, headers=(), path="/v1/responses", method="POST", token="", limit=8, timeout=0.05, concurrency=0):
         sent, received = [], []
         stats = {"requests_rejected_total": 0}
         items = iter(messages)
@@ -82,7 +82,8 @@ class RequestGuardTests(unittest.IsolatedAsyncioTestCase):
             sent.append(message)
 
         guard = ProxyRequestGuard(app, token=lambda: token, max_body_bytes=lambda: limit,
-                                  upload_timeout_s=lambda: timeout, stats=stats)
+                                  upload_timeout_s=lambda: timeout, stats=stats,
+                                  max_concurrent_requests=lambda: concurrency)
         await guard({"type": "http", "path": path, "method": method, "headers": headers}, receive, send)
         return sent, received, stats
 
@@ -122,6 +123,148 @@ class RequestGuardTests(unittest.IsolatedAsyncioTestCase):
         sent, received, stats = await self.run_guard([{"type": "http.disconnect"}])
         self.assertEqual((sent, received), ([], []))
         self.assertEqual(stats["requests_rejected_total"], 0)
+
+    async def test_concurrency_limit_is_shared_between_guard_instances(self):
+        started = 0
+        active = 0
+        peak = 0
+        first_entered = asyncio.Event()
+        release_first = asyncio.Event()
+
+        async def make_guard(number):
+            delivered = False
+            async def receive():
+                nonlocal delivered
+                if delivered:
+                    await asyncio.Event().wait()
+                delivered = True
+                return {"type": "http.request", "body": b"{}", "more_body": False}
+
+            async def app(scope, receive, send):
+                nonlocal started, active, peak
+                started += 1
+                active += 1
+                peak = max(peak, active)
+                if number == 1:
+                    first_entered.set()
+                    await release_first.wait()
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+                await send({"type": "http.response.body", "body": b"ok"})
+                active -= 1
+
+            async def send(message):
+                return None
+
+            guard = ProxyRequestGuard(
+                app, token=lambda: "", max_body_bytes=lambda: 32, upload_timeout_s=lambda: 1,
+                stats={"requests_rejected_total": 0}, max_concurrent_requests=lambda: 1,
+            )
+            await guard({"type": "http", "path": "/v1/responses", "method": "POST", "headers": []}, receive, send)
+
+        first = asyncio.create_task(make_guard(1))
+        await first_entered.wait()
+        second = asyncio.create_task(make_guard(2))
+        await asyncio.sleep(0.01)
+        self.assertEqual(started, 1)
+        self.assertEqual(peak, 1)
+        health, _, _ = await asyncio.wait_for(
+            self.run_guard([{"type": "http.request", "body": b"", "more_body": False}],
+                           path="/_health", method="GET", concurrency=1), timeout=0.5,
+        )
+        self.assertEqual(health[0]["status"], 200)
+        release_first.set()
+        await asyncio.gather(first, second)
+        self.assertEqual(started, 2)
+        self.assertEqual(peak, 1)
+
+    async def test_disconnect_while_waiting_for_slot_does_not_enter_application(self):
+        first_entered = asyncio.Event()
+        release_first = asyncio.Event()
+        disconnect_second = asyncio.Event()
+        started = []
+
+        async def request(number):
+            delivered_body = False
+
+            async def receive():
+                nonlocal delivered_body
+                if not delivered_body:
+                    delivered_body = True
+                    return {"type": "http.request", "body": b"{}", "more_body": False}
+                if number == 2:
+                    await disconnect_second.wait()
+                    return {"type": "http.disconnect"}
+                await asyncio.Event().wait()
+
+            async def app(scope, receive, send):
+                started.append(number)
+                if number == 1:
+                    first_entered.set()
+                    await release_first.wait()
+
+            async def send(message):
+                return None
+
+            guard = ProxyRequestGuard(
+                app, token=lambda: "", max_body_bytes=lambda: 32, upload_timeout_s=lambda: 1,
+                stats={"requests_rejected_total": 0}, max_concurrent_requests=lambda: 1,
+            )
+            await guard({"type": "http", "path": "/v1/responses", "method": "POST", "headers": []}, receive, send)
+
+        first = asyncio.create_task(request(1))
+        await first_entered.wait()
+        second = asyncio.create_task(request(2))
+        await asyncio.sleep(0.01)
+        disconnect_second.set()
+        await asyncio.wait_for(second, timeout=0.5)
+        self.assertEqual(started, [1])
+        release_first.set()
+        await first
+
+    async def test_cancelled_waiter_does_not_leak_or_steal_a_slot(self):
+        first_entered = asyncio.Event()
+        release_first = asyncio.Event()
+        waiter_receiving = asyncio.Event()
+        started = []
+
+        async def request(number, hold=False):
+            delivered_body = False
+
+            async def receive():
+                nonlocal delivered_body
+                if not delivered_body:
+                    delivered_body = True
+                    return {"type": "http.request", "body": b"{}", "more_body": False}
+                if number == 2:
+                    waiter_receiving.set()
+                await asyncio.Event().wait()
+
+            async def app(scope, receive, send):
+                started.append(number)
+                if hold:
+                    first_entered.set()
+                    await release_first.wait()
+
+            async def send(message):
+                return None
+
+            guard = ProxyRequestGuard(
+                app, token=lambda: "", max_body_bytes=lambda: 32, upload_timeout_s=lambda: 1,
+                stats={"requests_rejected_total": 0}, max_concurrent_requests=lambda: 1,
+            )
+            await guard({"type": "http", "path": "/v1/responses", "method": "POST", "headers": []}, receive, send)
+
+        first = asyncio.create_task(request(1, hold=True))
+        await first_entered.wait()
+        waiter = asyncio.create_task(request(2))
+        await waiter_receiving.wait()
+        waiter.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiter
+        release_first.set()
+        await first
+        await request(3)
+        self.assertEqual(started, [1, 3])
 
     async def test_route_method_and_duplicate_token_rejections(self):
         cases = [
@@ -505,12 +648,20 @@ class ConfigurationAndServiceTests(unittest.TestCase):
 
     def test_health_probe_checks_identity_address_and_api_capabilities(self):
         good = {"status": "ok", "proxy": "dev-api-proxy", "listen": "127.0.0.1:8789",
-                "supported_apis": ["responses", "chat.completions"]}
+                "supported_apis": ["responses", "chat.completions"], "max_concurrent_requests": 10}
         for payload, expected in ((good, True), ({**good, "supported_apis": ["responses"]}, False),
                                   ({**good, "proxy": "other"}, False), ({**good, "listen": "0.0.0.0:8789"}, False),
-                                  ({**good, "supported_apis": [[]]}, False), ([], False)):
-            with patch.object(service.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(payload).encode())):
+                                  ({**good, "supported_apis": [[]]}, False), ([], False),
+                                  ({**good, "max_concurrent_requests": 0}, False),
+                                  ({**good, "max_concurrent_requests": 5}, False),
+                                  ({k: v for k, v in good.items() if k != "max_concurrent_requests"}, False)):
+            with patch.dict(os.environ, {"PROXY_MAX_CONCURRENT_REQUESTS": "10"}), \
+                    patch.object(service.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(payload).encode())):
                 self.assertEqual(service._probe_our_health(8789, mode="combined"), expected)
+        legacy = {k: v for k, v in good.items() if k != "max_concurrent_requests"}
+        with patch.dict(os.environ, {"PROXY_MAX_CONCURRENT_REQUESTS": "0"}), \
+                patch.object(service.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(legacy).encode())):
+            self.assertTrue(service._probe_our_health(8789, mode="combined"))
 
     def test_supervisor_respawn_preserves_combined_mode(self):
         args = service._parse_args(["--mode", "combined", "--port", "9000", "--no-auto-update"])

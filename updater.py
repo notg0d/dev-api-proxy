@@ -28,7 +28,7 @@ _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 _CORE_PYTHON_FILES = (
     "version.py", "proxy.py", "chat_proxy.py", "request_guard.py", "request_telemetry.py", "xingchi_proxy.py", "xingchi_context.py",
     "freegg_proxy.py", "exosai_proxy.py", "provider_routing.py", "startup_status.py",
-    "model_catalog.py", "terminal_dashboard.py", "service.py", "updater.py",
+    "model_catalog.py", "dashboard_models.py", "model_pricing.py", "session_cost.py", "terminal_dashboard.py", "service.py", "updater.py",
 )
 
 

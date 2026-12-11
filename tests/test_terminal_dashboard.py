@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import closing
 import io
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import logging
 import os
@@ -28,6 +29,7 @@ import chat_proxy
 import proxy
 import xingchi_proxy
 from request_guard import ProxyRequestGuard
+from request_telemetry import SessionSnapshot
 from service import SHUTDOWN_GRACE_S
 from startup_status import DashboardStatus, TerminalStyle, build_dashboard
 from terminal_dashboard import Dashboard, DashboardLog, dashboard_console
@@ -209,6 +211,79 @@ class TrafficTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RenderingTests(unittest.TestCase):
+    def test_session_cost_is_visible_on_dashboard_and_sessions_after_narrow_reflow(self):
+        session = SessionSnapshot("request-a", "xingchi", "gpt-5", "/v1/responses", 2.5, 1, 0, "sse",
+                                  "streaming", 512, Decimal("0.0018"), "usage; list price")
+        for view in ("dashboard", "sessions"):
+            for columns, rows in ((40, 18), (80, 24), (120, 36)):
+                with self.subTest(view=view, columns=columns, rows=rows):
+                    frame = build_dashboard(mode="combined", version=VERSION, base_url="http://127.0.0.1:8789",
+                        status=DashboardStatus(phase="Ready", active=1), terminal=TerminalStyle(columns, unicode=False),
+                        rows=rows, view=view, sessions=(session,))
+                    self.assertIn("$0.0018", "\n".join(frame.lines))
+                    self.assertEqual(len(frame.lines), rows)
+                    self.assertTrue(all(len(line) == columns for line in frame.lines))
+
+    def test_full_terminal_dimensions_and_live_session_details(self):
+        session = SessionSnapshot("request-a", "xingchi", "gpt-live", "/v1/responses", 2.5, 2, 1, "sse", "streaming", 512)
+        for columns, rows in ((20, 8), (24, 12), (40, 18), (80, 24), (140, 44)):
+            for view in ("dashboard", "sessions", "models", "logs", "health", "config"):
+                with self.subTest(columns=columns, rows=rows, view=view):
+                    frame = build_dashboard(
+                        mode="combined", version=VERSION, base_url="http://127.0.0.1:8789",
+                        status=DashboardStatus(phase="Ready", active=1), terminal=TerminalStyle(columns, unicode=False),
+                        rows=rows, view=view, sessions=(session,),
+                        model_lines=["Primary: ready", "gpt-catalog  context 32,768"],
+                    )
+                    self.assertEqual(len(frame.lines), rows)
+                    self.assertTrue(all(len(line) == columns for line in frame.lines))
+                    if view == "sessions" and columns >= 40:
+                        self.assertIn("gpt-live", "\n".join(frame.lines))
+                        self.assertIn("streaming", "\n".join(frame.lines))
+
+    def test_changed_line_updates_do_not_clear_steady_screen(self):
+        ui = Dashboard(mode="combined", host="127.0.0.1", port=8789, stats=traffic_stats(),
+                       summary=lambda style: [], interactive=True, log=None)
+        ui.animations = False
+        stream = io.StringIO()
+        with patch("terminal_dashboard.shutil.get_terminal_size", return_value=os.terminal_size((80, 24))), \
+             patch("terminal_dashboard.sys.stdout", stream):
+            ui.render()
+            first = stream.getvalue()
+            stream.seek(0)
+            stream.truncate()
+            ui.render()
+            self.assertEqual(stream.getvalue(), "")
+            ui.stats["http_requests_total"] += 1
+            ui.render()
+            update = stream.getvalue()
+        self.assertIn("\x1b[2J", first)
+        self.assertNotIn("\x1b[2J", update)
+        self.assertLess(len(update), len(first) // 2)
+
+    def test_models_search_provider_selection_and_motion_keys(self):
+        ui = Dashboard(mode="combined", host="127.0.0.1", port=8789, stats=traffic_stats(),
+                       summary=lambda style: [], interactive=True, log=None)
+        server = uvicorn.Server(uvicorn.Config(FastAPI(), log_config=None))
+        ui.handle_key("m", server)
+        self.assertEqual(ui.view, "models")
+        ui.handle_key("2", server)
+        self.assertEqual(ui.selected_provider, 1)
+        ui.handle_key("/", server)
+        for key in "gpt":
+            ui.handle_key(key, server)
+        ui.handle_key("\r", server)
+        self.assertEqual(ui.model_query, "gpt")
+        self.assertFalse(server.should_exit)
+        ui.handle_key("r", server)
+        self.assertTrue(ui.model_refresh_requested)
+        ui.handle_key("a", server)
+        self.assertFalse(ui.animations)
+        ui.handle_key("s", server)
+        self.assertEqual(ui.view, "sessions")
+        ui.handle_key("", server)
+        self.assertTrue(server.should_exit)
+
     def test_views_keep_shortcuts_inside_narrow_and_short_viewports(self):
         for columns, rows in ((40, 18), (60, 24), (100, 30)):
             for view in ("dashboard", "health", "logs", "config"):

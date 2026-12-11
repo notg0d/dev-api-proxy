@@ -99,9 +99,17 @@ $script:HealthFixture = [pscustomobject]@{
     supported_apis = @('responses'); max_body_bytes = 1073741824
 }
 $expectedBodyLimit = 1073741824L
+$expectedConcurrencyLimit = 10L
 Assert-Equal (Test-OurProxy -OnPort 8789) $false 'Combined mode rejects a Responses-only listener'
 $script:HealthFixture.supported_apis = @('responses', 'chat.completions')
+Assert-Equal (Test-OurProxy -OnPort 8789) $false 'Legacy uncapped listener rejected when a cap is configured'
+$script:HealthFixture | Add-Member -NotePropertyName max_concurrent_requests -NotePropertyValue 10
 Assert-Equal (Test-OurProxy -OnPort 8789) $true 'Combined capabilities accepted'
+$script:HealthFixture.max_concurrent_requests = 0
+Assert-Equal (Test-OurProxy -OnPort 8789) $false 'Disabled concurrency cap rejected when ten is configured'
+$script:HealthFixture.max_concurrent_requests = 5
+Assert-Equal (Test-OurProxy -OnPort 8789) $false 'Stale concurrency cap rejected'
+$script:HealthFixture.max_concurrent_requests = $expectedConcurrencyLimit
 $script:HealthFixture.max_body_bytes = 20971520
 Assert-Equal (Test-OurProxy -OnPort 8789) $false 'Stale body limit is rejected'
 $script:HealthFixture.max_body_bytes = $expectedBodyLimit
@@ -134,7 +142,7 @@ Write-Output 'Uninstall mode isolation checks OK'
 # Exercise the env loader with an isolated temporary file and restore the
 # caller's process environment. The fixture contains no real credentials.
 function Write-Ok { param([string]$Message) }
-$envNames = @('PROXY_MAX_BODY_BYTES', 'XINGCHI_API_KEY', 'PROXY_AUTH_TOKEN', 'XINGCHI_UPSTREAM')
+$envNames = @('PROXY_MAX_BODY_BYTES', 'PROXY_MAX_CONCURRENT_REQUESTS', 'XINGCHI_API_KEY', 'PROXY_AUTH_TOKEN', 'XINGCHI_UPSTREAM')
 $savedEnvironment = @{}
 foreach ($name in $envNames) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -145,8 +153,10 @@ try {
     [Environment]::SetEnvironmentVariable('XINGCHI_API_KEY', 'inherited-key-fixture')
     [Environment]::SetEnvironmentVariable('PROXY_AUTH_TOKEN', 'inherited-token-fixture')
     [Environment]::SetEnvironmentVariable('XINGCHI_UPSTREAM', 'https://inherited.invalid')
+    [Environment]::SetEnvironmentVariable('PROXY_MAX_CONCURRENT_REQUESTS', '5')
     [IO.File]::WriteAllLines($fixturePath, @(
         'PROXY_MAX_BODY_BYTES=1073741824',
+        'PROXY_MAX_CONCURRENT_REQUESTS=10',
         'XINGCHI_API_KEY=file-key-fixture',
         'PROXY_AUTH_TOKEN=file-token-fixture',
         'XINGCHI_UPSTREAM=https://file.invalid'
@@ -156,6 +166,10 @@ try {
     Assert-Equal $env:XINGCHI_API_KEY 'inherited-key-fixture' 'Inherited provider key is preserved'
     Assert-Equal $env:PROXY_AUTH_TOKEN 'inherited-token-fixture' 'Inherited local token is preserved'
     Assert-Equal $env:XINGCHI_UPSTREAM 'https://inherited.invalid' 'Inherited upstream is preserved'
+    Assert-Equal $env:PROXY_MAX_CONCURRENT_REQUESTS '5' 'Inherited concurrency cap is preserved like the worker'
+    Remove-Item Env:PROXY_MAX_CONCURRENT_REQUESTS -ErrorAction SilentlyContinue
+    Import-ProxyEnvironment -EnvFile $fixturePath | Out-Null
+    Assert-Equal $env:PROXY_MAX_CONCURRENT_REQUESTS '10' 'Local concurrency cap loads when not inherited'
 
     Remove-Variable bodyLimitValue -ErrorAction SilentlyContinue
     [Environment]::SetEnvironmentVariable('PROXY_MAX_BODY_BYTES', $null)
@@ -177,6 +191,10 @@ try {
 } finally {
     Remove-Item -LiteralPath $fixturePath -Force -ErrorAction SilentlyContinue
     foreach ($name in $envNames) {
-        [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name])
+        if ($null -eq $savedEnvironment[$name]) {
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name])
+        }
     }
 }

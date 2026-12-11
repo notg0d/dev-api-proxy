@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import json
+from decimal import Decimal
 import os
 from pathlib import Path
 import sys
@@ -14,6 +15,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import chat_proxy
 import proxy
+import request_guard
 import request_telemetry as telemetry
 
 
@@ -27,6 +29,82 @@ def event_lines(records, request_id):
 
 
 class RequestTelemetryTests(unittest.IsolatedAsyncioTestCase):
+    def make_guard(self, app, stats):
+        return request_guard.ProxyRequestGuard(
+            app, token=lambda: "", max_body_bytes=lambda: 4096, upload_timeout_s=lambda: 1,
+            stats=stats, max_concurrent_requests=lambda: 0,
+        )
+
+    async def test_live_cost_uses_routed_model_usage_and_is_removed_after_stream_cancellation(self):
+        opened, release = asyncio.Event(), asyncio.Event()
+
+        async def app(scope, receive, send):
+            await receive()
+            telemetry.route_request(provider="xingchi", model="gpt-5")
+            telemetry.begin_attempt("fixture.invalid", "/v1/responses", retry=False)
+            telemetry.observe_event("response.created", {"response": {"usage": {
+                "input_tokens": 1000, "output_tokens": 100,
+                "input_tokens_details": {"cached_tokens": 400},
+            }}}, "")
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"text/event-stream")]})
+            await send({"type": "http.response.body", "body": b"data: private\n\n", "more_body": True})
+            opened.set()
+            await release.wait()
+
+        with patch.dict(os.environ, {"PROXY_MODEL_PRICING": ""}):
+            request = asyncio.create_task(self.invoke_guard(self.make_guard(app, {}), "/v1/responses"))
+            try:
+                await asyncio.wait_for(opened.wait(), 1)
+                session, = telemetry.active_sessions()
+                self.assertEqual(session.model, "gpt-5")
+                self.assertEqual(session.estimated_cost_usd, Decimal("0.0018"))
+                self.assertEqual(session.cost_basis, "usage; list price")
+            finally:
+                request.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await request
+        self.assertEqual(telemetry.active_sessions(), ())
+
+    async def test_gemini_path_model_and_anthropic_alias_use_their_price_overrides(self):
+        prices = json.dumps({"freegg/gemini-2.5-flash": {"input": 2, "output": 3},
+                             "xingchi-anthropic/claude-sonnet-4-6": {"input": 4, "output": 5}})
+        for path, provider, routed, model, expected in (
+            ("/freegg/v1beta/models/gemini-2.5-flash:streamGenerateContent", "freegg", "", None, "0.00023"),
+            ("/v1/messages", "xingchi", "/xingchi/antigravity/v1/messages", "claude-sonnet-4-6", "0.00045"),
+        ):
+            with self.subTest(path=path), patch.dict(os.environ, {"PROXY_MODEL_PRICING": prices}):
+                snapshots = []
+
+                async def app(scope, receive, send):
+                    await receive()
+                    telemetry.route_request(provider=provider, model=model, routed=routed)
+                    telemetry.observe_event("response.in_progress", {"response": {"usage": {
+                        "input_tokens": 100, "output_tokens": 10}}}, "")
+                    snapshots.extend(telemetry.active_sessions())
+                    await send({"type": "http.response.start", "status": 200, "headers": []})
+                    await send({"type": "http.response.body", "body": b"{}"})
+
+                await self.invoke_guard(self.make_guard(app, {}), path, body=b'{}')
+                self.assertEqual(snapshots[0].estimated_cost_usd, Decimal(expected))
+                self.assertEqual(snapshots[0].cost_basis, "usage; configured")
+
+    async def invoke_guard(self, guard, path, method="POST", body=b'{"model":"submitted-model","input":"private"}'):
+        messages = [{"type": "http.request", "body": body, "more_body": False}]
+        sent = []
+
+        async def receive():
+            return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        await guard(
+            {"type": "http", "method": method, "path": path, "headers": [], "query_string": b""},
+            receive, send,
+        )
+        return sent
+
     @asynccontextmanager
     async def client(self, respond, app=chat_proxy.app):
         proxy.reset_rate_limit_state()
@@ -36,6 +114,95 @@ class RequestTelemetryTests(unittest.IsolatedAsyncioTestCase):
                     patch.dict(proxy.PROVIDER_OUTCOMES, clear=True):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
                     yield client
+
+    async def test_active_snapshot_tracks_bounded_model_and_live_routed_stream(self):
+        stream_open = asyncio.Event()
+        finish_stream = asyncio.Event()
+        observed_before_routing = []
+        chunk = b"data: partial\n\n"
+
+        async def app(scope, receive, send):
+            request = await receive()
+            self.assertEqual(json.loads(request["body"])["model"], "submitted-model")
+            observed_before_routing.extend(telemetry.active_sessions())
+            telemetry.route_request(provider="routed-provider", model="canonical-model", routed="/v1/responses")
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"text/event-stream")]})
+            await send({"type": "http.response.body", "body": chunk, "more_body": True})
+            stream_open.set()
+            await finish_stream.wait()
+            await send({"type": "http.response.body", "body": b"data: [DONE]\n\n", "more_body": False})
+
+        stats = {}
+        guard = self.make_guard(app, stats)
+        request_task = asyncio.create_task(self.invoke_guard(guard, "/v1/responses"))
+        await asyncio.wait_for(stream_open.wait(), 1)
+
+        self.assertEqual(len(observed_before_routing), 1)
+        self.assertEqual(observed_before_routing[0].model, "submitted-model")
+        sessions = telemetry.active_sessions()
+        self.assertEqual(len(sessions), 1)
+        session = sessions[0]
+        self.assertEqual(session.provider, "routed-provider")
+        self.assertEqual(session.model, "canonical-model")
+        self.assertEqual(session.route, "/v1/responses")
+        self.assertEqual(session.mode, "sse")
+        self.assertEqual(session.state, "streaming")
+        self.assertEqual(session.bytes_received, len(chunk))
+        self.assertGreaterEqual(session.elapsed, 0)
+        with self.assertRaises(AttributeError):
+            session.model = "changed"
+
+        finish_stream.set()
+        await request_task
+        self.assertEqual(telemetry.active_sessions(), ())
+        self.assertEqual(stats["http_requests_active"], 0)
+
+    async def test_active_snapshot_is_removed_after_cancellation_and_failure(self):
+        for exception in (asyncio.CancelledError, RuntimeError):
+            with self.subTest(exception=exception.__name__):
+                entered = asyncio.Event()
+                release_failure = asyncio.Event()
+
+                async def app(scope, receive, send):
+                    await receive()
+                    await send({"type": "http.response.start", "status": 200, "headers": []})
+                    entered.set()
+                    if exception is RuntimeError:
+                        await release_failure.wait()
+                        raise RuntimeError("private failure")
+                    await asyncio.Event().wait()
+
+                stats = {}
+                task = asyncio.create_task(self.invoke_guard(self.make_guard(app, stats), "/v1/chat/completions"))
+                await asyncio.wait_for(entered.wait(), 1)
+                self.assertEqual(len(telemetry.active_sessions()), 1)
+                if exception is asyncio.CancelledError:
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                else:
+                    release_failure.set()
+                    with self.assertRaisesRegex(RuntimeError, "private failure"):
+                        await task
+                self.assertEqual(telemetry.active_sessions(), ())
+                self.assertEqual(stats["http_requests_active"], 0)
+
+    async def test_model_discovery_get_keeps_counters_out_of_live_sessions(self):
+        observed = []
+
+        async def app(scope, receive, send):
+            observed.extend(telemetry.active_sessions())
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+
+        stats = {}
+        sent = await self.invoke_guard(self.make_guard(app, stats), "/v1/models/private-model", method="GET", body=b"")
+
+        self.assertEqual(observed, [])
+        self.assertEqual(stats["http_requests_total"], 1)
+        self.assertEqual(stats["http_requests_active"], 0)
+        self.assertEqual(sent[-1]["body"], b"{}")
 
     async def test_concurrent_provider_alias_and_token_throttle_have_distinct_ids(self):
         primary_host = httpx.URL(proxy.UPSTREAM).host

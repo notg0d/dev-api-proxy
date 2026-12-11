@@ -7,9 +7,68 @@ import hmac
 import json
 import re
 import time
+import weakref
 from typing import Callable
 
-from request_telemetry import REQUEST_ID_HEADER, RequestTrace, current, route_label
+from request_telemetry import (
+    REQUEST_ID_HEADER, RequestTrace, current, register_request, route_label, route_request, unregister_request,
+)
+
+_CONCURRENCY_LIMITERS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]] = weakref.WeakKeyDictionary()
+
+
+def _shared_concurrency_limiter(limit: int) -> asyncio.Semaphore:
+    """Return one process-wide request semaphore for the current event loop."""
+    loop = asyncio.get_running_loop()
+    current_limiter = _CONCURRENCY_LIMITERS.get(loop)
+    if current_limiter is None:
+        semaphore = asyncio.Semaphore(limit)
+        _CONCURRENCY_LIMITERS[loop] = (limit, semaphore)
+        return semaphore
+    configured_limit, semaphore = current_limiter
+    if configured_limit != limit:
+        raise RuntimeError("PROXY_MAX_CONCURRENT_REQUESTS changed after request admission started")
+    return semaphore
+
+
+async def _wait_for_request_slot(semaphore: asyncio.Semaphore, receive) -> tuple[bool, list[dict]]:
+    """Observe disconnects while queued, preserving other received messages."""
+    if not semaphore.locked():
+        await semaphore.acquire()
+        return True, []
+    admission = asyncio.create_task(semaphore.acquire())
+    incoming = asyncio.create_task(receive())
+    buffered: list[dict] = []
+    admitted = False
+    try:
+        while True:
+            done, _ = await asyncio.wait((admission, incoming), return_when=asyncio.FIRST_COMPLETED)
+            if incoming in done:
+                message = incoming.result()
+                buffered.append(message)
+                if message["type"] == "http.disconnect":
+                    return False, buffered
+                incoming = asyncio.create_task(receive())
+            if admission in done:
+                # Cancellation may race a receive that has already completed.
+                # Inspect its result so a disconnect is never consumed silently.
+                incoming.cancel()
+                await asyncio.gather(incoming, return_exceptions=True)
+                if not incoming.cancelled():
+                    message = incoming.result()
+                    buffered.append(message)
+                    if message["type"] == "http.disconnect":
+                        return False, buffered
+                admitted = True
+                return True, buffered
+    finally:
+        for task in (admission, incoming):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(admission, incoming, return_exceptions=True)
+        # A slot can be acquired at the same instant that the client leaves.
+        if not admitted and not admission.cancelled() and admission.exception() is None and admission.result():
+            semaphore.release()
 
 
 # Only these API routes may reach generic upstream forwarding. Model requests
@@ -188,6 +247,7 @@ class ProxyRequestGuard:
     def __init__(
         self, app, *, token: Callable[[], str], max_body_bytes: Callable[[], int],
         upload_timeout_s: Callable[[], float], stats: dict, provider_outcomes: dict | None = None,
+        max_concurrent_requests: Callable[[], int] | None = None,
     ):
         self.app = app
         self.token = token
@@ -195,6 +255,7 @@ class ProxyRequestGuard:
         self.upload_timeout_s = upload_timeout_s
         self.stats = stats
         self.provider_outcomes = provider_outcomes
+        self.max_concurrent_requests = max_concurrent_requests or (lambda: 0)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -211,6 +272,9 @@ class ProxyRequestGuard:
         trace = RequestTrace(method if method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"} else "OTHER",
                              route_label(path) if methods else "/<unmatched>", provider)
         token = current.set(trace)
+        track_session = not (method == "GET" and "models" in path.split("/"))
+        if track_session:
+            register_request(trace)
         self.stats["http_requests_total"] = self.stats.get("http_requests_total", 0) + 1
         self.stats["http_requests_active"] = self.stats.get("http_requests_active", 0) + 1
         failed = raised = cancelled = False
@@ -234,9 +298,12 @@ class ProxyRequestGuard:
             except OSError:
                 trace.disconnected = True
                 raise
-            if message["type"] == "http.response.body" and not message.get("more_body", False):
-                trace.complete = True
-                trace.observe_body(message.get("body", b""))
+            if message["type"] == "http.response.body":
+                body = message.get("body", b"")
+                trace.bytes_received += len(body)
+                if not message.get("more_body", False):
+                    trace.complete = True
+                    trace.observe_body(body)
 
         try:
             await self._handle_request(scope, measured_receive, measured_send, methods)
@@ -247,15 +314,17 @@ class ProxyRequestGuard:
             failed = raised = True
             raise
         finally:
-            self.stats["http_requests_active"] -= 1
-            if failed:
-                self.stats["http_errors_total"] = self.stats.get("http_errors_total", 0) + 1
             try:
+                self.stats["http_requests_active"] -= 1
+                if failed:
+                    self.stats["http_errors_total"] = self.stats.get("http_errors_total", 0) + 1
                 outcome = trace.finish(raised=raised, cancelled=cancelled)
                 if self.provider_outcomes is not None:
                     counts = self.provider_outcomes.setdefault(trace.provider, {})
                     counts[outcome] = counts.get(outcome, 0) + 1
             finally:
+                if track_session:
+                    unregister_request(trace)
                 current.reset(token)
 
     async def _handle_request(self, scope, receive, send, methods):
@@ -327,7 +396,23 @@ class ProxyRequestGuard:
             if not message.get("more_body", False):
                 break
 
+        if body.lstrip().startswith(b"{"):
+            try:
+                payload = json.loads(body)
+            except (ValueError, UnicodeDecodeError, RecursionError):
+                pass
+            else:
+                if isinstance(payload, dict):
+                    route_request(model=payload.get("model"))
+                    if not payload.get("model") and (match := re.search(
+                        r"/models/([^/:]+):(?:streamGenerateContent|generateContent)$", path,
+                    )):
+                        route_request(model=match[1])
+                    if (trace := current.get()) is not None:
+                        trace.usage.request(payload)
+
         delivered = False
+        buffered: list[dict] = []
 
         async def replay_receive():
             nonlocal delivered
@@ -335,6 +420,18 @@ class ProxyRequestGuard:
                 delivered = True
                 return {"type": "http.request", "body": bytes(body), "more_body": False}
             # Keep the original disconnect channel alive for StreamingResponse.
+            if buffered:
+                return buffered.pop(0)
             return await receive()
 
-        await self.app(scope, replay_receive, send)
+        limit = self.max_concurrent_requests()
+        semaphore = _shared_concurrency_limiter(limit) if limit > 0 and path not in {"/_health", "/_stats"} else None
+        if semaphore is not None:
+            admitted, buffered = await _wait_for_request_slot(semaphore, receive)
+            if not admitted:
+                return
+        try:
+            await self.app(scope, replay_receive, send)
+        finally:
+            if semaphore is not None:
+                semaphore.release()

@@ -21,6 +21,8 @@ import httpx
 from fastapi import FastAPI
 import uvicorn
 
+from dashboard_models import CatalogState, ModelCatalog, ModelDiscovery
+from request_telemetry import active_sessions
 from service import SHUTDOWN_GRACE_S, RotatingFileLogger
 from startup_status import DashboardStatus, TerminalStyle, build_dashboard, terminal_style
 from version import VERSION
@@ -67,6 +69,8 @@ class TerminalInput:
     def __init__(self) -> None:
         self.pending: queue.Queue[str] = queue.Queue()
         self.fd: int | None = None
+        self.escape = ""
+        self.escape_started_at = 0.0
 
     @contextmanager
     def capture(self) -> Iterator[None]:
@@ -94,6 +98,9 @@ class TerminalInput:
                 termios.tcsetattr(self.fd, termios.TCSADRAIN, saved)
 
     def read(self) -> str | None:
+        if self.escape and time.monotonic() - self.escape_started_at >= 0.04:
+            self.escape = ""
+            return "\x1b"
         if not sys.stdin.isatty():
             try:
                 return self.pending.get_nowait()
@@ -105,14 +112,23 @@ class TerminalInput:
             if msvcrt.kbhit():
                 key = msvcrt.getwch()
                 if key in ("\x00", "\xe0"):
-                    msvcrt.getwch()
-                    return None
+                    return {"H": "k", "P": "j", "I": "pageup", "Q": "pagedown", "G": "home", "O": "end"}.get(msvcrt.getwch())
                 return key
             return None
         import select
 
         if self.fd is not None and select.select([self.fd], [], [], 0)[0]:
-            return os.read(self.fd, 1).decode("ascii", errors="ignore")
+            key = os.read(self.fd, 1).decode("ascii", errors="ignore")
+            if key == "\x1b" or self.escape:
+                if not self.escape:
+                    self.escape_started_at = time.monotonic()
+                self.escape += key
+                mapped = {"\x1b[A": "k", "\x1b[B": "j", "\x1b[5~": "pageup", "\x1b[6~": "pagedown",
+                          "\x1b[H": "home", "\x1b[F": "end"}.get(self.escape)
+                if mapped is not None or len(self.escape) >= 6:
+                    self.escape = ""
+                return mapped
+            return key
         return None
 
 
@@ -132,6 +148,17 @@ class Dashboard:
         self.ready = False
         self.keys = TerminalInput()
         self.last_plain_phase = ""
+        self.animations = os.environ.get("PROXY_TUI_ANIMATIONS", "1") != "0"
+        self.previous_frame: tuple[str, ...] = ()
+        self.previous_size = (0, 0)
+        self.activity: deque[int] = deque([0] * 32, maxlen=32)
+        self.last_requests = int(stats.get("http_requests_total", 0))
+        self.model_refresh_requested = False
+        self.view_started_at = time.monotonic()
+        self.discovery = ModelDiscovery(self.base_url)
+        self.selected_provider = 0
+        self.model_query = ""
+        self.searching = False
 
     async def probe(self, client: httpx.AsyncClient, server: uvicorn.Server) -> None:
         if not server.started:
@@ -155,6 +182,24 @@ class Dashboard:
             self.status = replace(self.status, phase="Unavailable", detail="Local listener health could not be verified")
 
     def handle_key(self, key: str, server: uvicorn.Server) -> None:
+        previous_view = self.view
+        if not key:
+            server.should_exit = True
+            self.status = replace(self.status, phase="Stopping", detail=STOPPING_DETAIL)
+            return
+        if self.view == "models" and self.searching:
+            if key in ("\r", "\n", "\x1b"):
+                self.searching = False
+                if key == "\x1b":
+                    self.model_query = ""
+            elif key in ("\x08", "\x7f"):
+                self.model_query = self.model_query[:-1]
+            elif key == "\x03":
+                server.should_exit = True
+            elif len(key) == 1 and key.isprintable() and len(self.model_query) < 80:
+                self.model_query += key
+            self.scroll = 0
+            return
         key = key.lower()
         if key in ("q", "\x03", ""):
             server.should_exit = True
@@ -162,18 +207,45 @@ class Dashboard:
         elif key == "l":
             self.view = "log_detail" if self.view == "logs" else "logs"
             self.scroll = 0
-        elif key in ("d", "h", "c"):
-            self.view = {"d": "dashboard", "h": "health", "c": "config"}[key]
+        elif key in ("d", "h", "c", "m", "s"):
+            self.view = {"d": "dashboard", "h": "health", "c": "config", "m": "models", "s": "sessions"}[key]
             self.scroll = 0
+            catalog = self.discovery.catalogs[self.discovery.providers[self.selected_provider].id]
+            self.model_refresh_requested = key == "m" and catalog.state == CatalogState.IDLE
+        elif key == "a":
+            self.animations = not self.animations
+        elif key == "r":
+            self.model_refresh_requested = self.view == "models"
+        elif self.view == "models" and len(key) == 1 and key in "12345":
+            self.selected_provider = int(key) - 1
+            self.scroll, self.model_query = 0, ""
+            provider = self.discovery.providers[self.selected_provider]
+            self.model_refresh_requested = self.discovery.catalogs[provider.id].state == CatalogState.IDLE
+        elif self.view == "models" and key == "/":
+            self.searching = True
+        elif self.view == "models" and key == "\x1b":
+            self.model_query = ""
         elif key == "j":
             self.scroll += 1
         elif key == "k":
             self.scroll = max(0, self.scroll - 1)
+        elif key == "pagedown":
+            self.scroll += max(1, shutil.get_terminal_size().lines - 10)
+        elif key == "pageup":
+            self.scroll = max(0, self.scroll - max(1, shutil.get_terminal_size().lines - 10))
+        elif key in ("home", "end"):
+            self.scroll = 0 if key == "home" else 1_000_000
+        if self.view != previous_view:
+            self.view_started_at = time.monotonic()
 
     def render(self) -> None:
         self.status = replace(
             self.status, requests=int(self.stats["http_requests_total"]), active=int(self.stats["http_requests_active"]),
             retries=int(self.stats["upstream_retries_total"]), errors=int(self.stats["http_errors_total"]),
+            pulse="|/-\\"[int(time.monotonic() * 8) % 4] if (
+                self.stats["http_requests_active"] or self.status.phase == "Starting"
+                or any(catalog.state == CatalogState.LOADING for catalog in self.discovery.catalogs.values())
+            ) else ".",
         )
         if not self.interactive:
             if self.status.phase != self.last_plain_phase:
@@ -181,40 +253,106 @@ class Dashboard:
                 self.last_plain_phase = self.status.phase
             return
         size = shutil.get_terminal_size()
-        style = terminal_style(size.columns) or TerminalStyle(min(size.columns, 108), unicode=False)
+        style = terminal_style(size.columns) or TerminalStyle(size.columns, unicode=False)
+        model_lines: list[str] = []
+        if self.view == "models":
+            provider = self.discovery.providers[self.selected_provider]
+            catalog = self.discovery.catalogs[provider.id]
+            names = ("Primary", "Xingchi", "Xingchi Claude", "FreeGG", "ExosAI")
+            model_lines.append("    " + "  ".join(
+                f"{'>' if index == self.selected_provider else ''}{index + 1} {names[index]}"
+                for index, item in enumerate(self.discovery.providers)
+            ))
+            model_lines.extend([f"    {provider.name} | {catalog.state.value} | {len(catalog.models):,} models",
+                                f"    {catalog.message}"])
+            if catalog.updated_at is not None:
+                model_lines.append(f"    Updated {catalog.updated_at.astimezone():%H:%M:%S} | {provider.path}")
+            model_lines.extend([f"    Search{' [typing; Enter finishes]' if self.searching else ''}: {self.model_query or '(all models)'}", ""])
+            matches = tuple(model for model in catalog.models if self.model_query.casefold() in model.id.casefold())
+            for model in matches:
+                metadata = (f"  {model.owner}" if model.owner else "")
+                if model.context_window:
+                    metadata += f"  context {model.context_window:,}"
+                model_lines.append(f"    {model.id}{metadata}")
+            if catalog.models and not matches:
+                model_lines.append("    No models match this search")
         frame = build_dashboard(
             mode=self.mode, version=VERSION, base_url=self.base_url, status=self.status, terminal=style,
             rows=size.lines, view=self.view, logs=self.log.recent(summary=self.view != "log_detail") if self.log is not None else (),
             configuration=self.summary(style) if self.view == "config" else (), scroll=self.scroll,
+            animations=self.animations, activity=tuple(self.activity),
+            sessions=active_sessions(), model_lines=model_lines,
+            transition=1 - (1 - min(1.0, max(0.0, (time.monotonic() - self.view_started_at) / 0.35))) ** 3
+            if self.animations else 1.0,
         )
         self.scroll = frame.scroll
-        sys.stdout.write("\x1b[H\x1b[2J" + "\n".join(frame.lines))
-        sys.stdout.flush()
+        full = self.previous_size != size
+        updates = ["\x1b[H\x1b[2J"] if full else []
+        for index, line in enumerate(frame.lines):
+            if full or index >= len(self.previous_frame) or line != self.previous_frame[index]:
+                updates.append(f"\x1b[{index + 1};1H{line}")
+        if updates:
+            sys.stdout.write("".join(updates))
+            sys.stdout.flush()
+        self.previous_frame, self.previous_size = frame.lines, size
 
     async def monitor(self, server: uvicorn.Server) -> None:
         started = time.monotonic()
         next_refresh = 0.0
+        next_frame = 0.0
+        probe_task: asyncio.Task[None] | None = None
+        model_tasks: dict[str, asyncio.Task[ModelCatalog]] = {}
         async with httpx.AsyncClient(timeout=0.5, trust_env=False) as client:
-            while True:
-                now = time.monotonic()
-                changed = False
-                if self.interactive:
-                    key = self.keys.read()
-                    if key is not None:
-                        self.handle_key(key, server)
+            try:
+                while True:
+                    now = time.monotonic()
+                    changed = False
+                    if self.interactive:
+                        key = self.keys.read()
+                        if key is not None:
+                            self.handle_key(key, server)
+                            changed = True
+                    if probe_task is not None and probe_task.done():
+                        await probe_task
+                        probe_task = None
                         changed = True
-                if server.should_exit:
-                    changed = changed or self.status.phase != "Stopping"
-                    self.status = replace(self.status, phase="Stopping", detail=STOPPING_DETAIL)
-                elif now >= next_refresh:
-                    await self.probe(client, server)
-                    if not server.started and now - started >= 10:
-                        self.status = replace(self.status, phase="Unavailable", detail="Startup has not passed its health check; see logs")
-                if now >= next_refresh or changed:
-                    self.render()
-                if now >= next_refresh:
-                    next_refresh = now + (1.0 if self.ready else 0.25)
-                await asyncio.sleep(0.05)
+                    for provider_id, task in tuple(model_tasks.items()):
+                        if task.done():
+                            await task
+                            del model_tasks[provider_id]
+                            changed = True
+                    if self.model_refresh_requested and self.ready and not server.should_exit:
+                        provider = self.discovery.providers[self.selected_provider]
+                        if provider.id not in model_tasks:
+                            model_tasks[provider.id] = asyncio.create_task(self.discovery.refresh(provider.id))
+                        self.model_refresh_requested = False
+                    if server.should_exit:
+                        changed = changed or self.status.phase != "Stopping"
+                        self.status = replace(self.status, phase="Stopping", detail=STOPPING_DETAIL)
+                    elif now >= next_refresh:
+                        if probe_task is None:
+                            probe_task = asyncio.create_task(self.probe(client, server))
+                        if not server.started and now - started >= 10:
+                            self.status = replace(self.status, phase="Unavailable", detail="Startup has not passed its health check; see logs")
+                        total = int(self.stats["http_requests_total"])
+                        self.activity.append(max(0, total - self.last_requests))
+                        self.last_requests = total
+                        next_refresh = now + (1.0 if self.ready else 0.25)
+                    if now >= next_frame or changed:
+                        self.render()
+                        next_frame = now + (0.1 if self.interactive and self.animations else 0.5)
+                    await asyncio.sleep(0.02)
+            finally:
+                if probe_task is not None:
+                    probe_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await probe_task
+                for task in model_tasks.values():
+                    task.cancel()
+                for task in model_tasks.values():
+                    with suppress(asyncio.CancelledError):
+                        await task
+                await self.discovery.close()
 
 
 @contextmanager
@@ -238,11 +376,11 @@ def dashboard_console(log: DashboardLog) -> Iterator[None]:
             logger.handlers = [log] if logger.name == "root" else []
             logger.propagate = logger.name not in ("root", "uvicorn.access")
         logging.getLogger("httpx").setLevel(logging.WARNING)
-        sys.stdout.write("\x1b[?1049h\x1b[?25l")
+        sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l")
         sys.stdout.flush()
         yield
     finally:
-        sys.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l")
+        sys.stdout.write("\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l")
         sys.stdout.flush()
         if console_mode is not None:
             kernel, handle, previous = console_mode

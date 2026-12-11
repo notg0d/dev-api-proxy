@@ -11,6 +11,7 @@ Existing process environment values usually take precedence.
 The exception is `PROXY_MAX_BODY_BYTES`: its local `.env` value overrides an inherited value.
 The PowerShell launcher applies the same upload-limit rule.
 The supervisor's worker import applies it too.
+For `PROXY_MAX_CONCURRENT_REQUESTS`, the process environment takes precedence, as it does for other settings.
 
 The loader supports simple `NAME=value` lines and matching outer quotes.
 It does not expand shell expressions or OpenCode `{env:...}` and `{file:...}` substitutions.
@@ -59,6 +60,7 @@ Restart the proxy service after changing this setting so its workers inherit the
 | `PROXY_PORT` | `8789` | Standalone Responses app port |
 | `CHAT_PROXY_PORT` | `8789` | Combined-mode port |
 | `PROXY_MAX_BODY_BYTES` | `20971520` | Maximum uploaded body: 20 MiB |
+| `PROXY_MAX_CONCURRENT_REQUESTS` | `0` | Shared process-wide cap on admitted provider requests; `0` disables the cap |
 | `PROXY_BODY_UPLOAD_TIMEOUT_S` | `60` | Total upload deadline in seconds |
 | `PROXY_MAX_SSE_FRAME_BYTES` | `8388608` | Maximum upstream SSE frame: 8 MiB |
 | `PROXY_MAX_SSE_PRIME_BYTES` | `8388608` | Maximum primary pre-commit buffer: 8 MiB |
@@ -71,9 +73,14 @@ Primary recovery and model-alias rewrites also check serialized-body size.
 Filtered JSON is size-checked by the Xingchi filter.
 Direct provider Chat conversion does not add an independent converted-size check when filtering is disabled.
 
-These are per-request limits, not total memory or concurrency limits.
-Large simultaneous requests can use substantial memory.
+The body and timeout settings apply per request. `PROXY_MAX_CONCURRENT_REQUESTS`
+limits admitted provider requests across all provider namespaces in one proxy
+process. It also holds a slot for the duration of streaming responses. It does not
+coordinate limits across separate proxy processes.
 Increasing the local limit does not increase an upstream service's limit.
+The standard launcher checks the active cap before it reuses a listener.
+If the running worker does not report the configured cap, stop it after active requests finish and restart it.
+The limit is shared by apps served on the same Uvicorn event loop.
 
 The listen host is not an `.env` setting.
 Use `--host` with Python or `-BindHost` with the PowerShell launcher.

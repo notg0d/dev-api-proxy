@@ -721,6 +721,7 @@ app.add_middleware(
     proxy.ProxyRequestGuard, token=lambda: proxy.PROXY_AUTH_TOKEN,
     max_body_bytes=lambda: proxy.MAX_BODY_BYTES, upload_timeout_s=lambda: proxy.BODY_UPLOAD_TIMEOUT_S,
     stats=proxy.STATS, provider_outcomes=proxy.PROVIDER_OUTCOMES,
+    max_concurrent_requests=lambda: proxy.PROXY_MAX_CONCURRENT_REQUESTS,
 )
 
 
@@ -735,6 +736,7 @@ async def health():
         "supported_apis": ["chat.completions", "responses"],
         "proxy_auth_enabled": bool(proxy.PROXY_AUTH_TOKEN),
         "max_body_bytes": proxy.MAX_BODY_BYTES,
+        "max_concurrent_requests": proxy.PROXY_MAX_CONCURRENT_REQUESTS,
         "pool_timeout_seconds": proxy.POOL_TIMEOUT_S,
         "request_log_version": telemetry.REQUEST_LOG_VERSION,
         "transport_recovery_wait_seconds": proxy.MAX_TRANSPORT_RECOVERY_WAIT_S,

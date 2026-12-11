@@ -77,6 +77,7 @@ Choose a [provider URL](#api-routes) and follow the [client setup guide](docs/cl
 - Adds provider-labelled models to the ChatGPT desktop model picker through a generated catalog.
 - Supports optional Xingchi session filtering, session-header rotation, and history compaction.
 - Applies local authentication, upload limits, SSE limits, and disconnect cancellation.
+- Can cap in-flight provider requests process-wide with `PROXY_MAX_CONCURRENT_REQUESTS`.
 - Reports request starts, retries, and outcomes by provider.
 
 It uses HTTP and server-sent events (SSE), not Responses WebSockets.

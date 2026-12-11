@@ -312,6 +312,9 @@ def _positive_setting(name: str, default: str, *, integer: bool = False):
 
 PROXY_AUTH_TOKEN = os.environ.get("PROXY_AUTH_TOKEN", "")
 MAX_BODY_BYTES = _positive_setting("PROXY_MAX_BODY_BYTES", "20971520", integer=True)
+PROXY_MAX_CONCURRENT_REQUESTS = int(os.environ.get("PROXY_MAX_CONCURRENT_REQUESTS", "0"))
+if PROXY_MAX_CONCURRENT_REQUESTS < 0:
+    raise ValueError("PROXY_MAX_CONCURRENT_REQUESTS must be zero or a positive integer")
 BODY_UPLOAD_TIMEOUT_S = _positive_setting("PROXY_BODY_UPLOAD_TIMEOUT_S", "60")
 MAX_SSE_FRAME_BYTES = _positive_setting("PROXY_MAX_SSE_FRAME_BYTES", "8388608", integer=True)
 MAX_SSE_PRIME_BYTES = _positive_setting("PROXY_MAX_SSE_PRIME_BYTES", "8388608", integer=True)
@@ -1146,6 +1149,7 @@ app.add_middleware(ProviderModelRouter, max_body_bytes=lambda: MAX_BODY_BYTES, s
 app.add_middleware(
     ProxyRequestGuard, token=lambda: PROXY_AUTH_TOKEN, max_body_bytes=lambda: MAX_BODY_BYTES,
     upload_timeout_s=lambda: BODY_UPLOAD_TIMEOUT_S, stats=STATS, provider_outcomes=PROVIDER_OUTCOMES,
+    max_concurrent_requests=lambda: PROXY_MAX_CONCURRENT_REQUESTS,
 )
 
 def _filter_headers(
@@ -1187,6 +1191,7 @@ async def health():
         "supported_apis": ["responses"],
         "proxy_auth_enabled": bool(PROXY_AUTH_TOKEN),
         "max_body_bytes": MAX_BODY_BYTES,
+        "max_concurrent_requests": PROXY_MAX_CONCURRENT_REQUESTS,
         "pool_timeout_seconds": POOL_TIMEOUT_S,
         "request_log_version": telemetry.REQUEST_LOG_VERSION,
         "transport_recovery_wait_seconds": MAX_TRANSPORT_RECOVERY_WAIT_S,

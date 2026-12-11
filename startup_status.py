@@ -11,6 +11,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
+from request_telemetry import SessionSnapshot
+
 
 @dataclass(frozen=True, slots=True)
 class TerminalStyle:
@@ -30,6 +32,7 @@ class DashboardStatus:
     active: int = 0
     retries: int = 0
     errors: int = 0
+    pulse: str = "."
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +60,7 @@ def terminal_style(width: int | None = None, color: bool | None = None) -> Termi
         "\u256d\u2500\u256e\u2502\u251c\u2524\u2570\u256f".encode(stream.encoding or "ascii")
     except (UnicodeEncodeError, LookupError):
         unicode_supported = False
-    return TerminalStyle(min(width, 108), color and "NO_COLOR" not in os.environ, unicode_supported)
+    return TerminalStyle(width, color and "NO_COLOR" not in os.environ, unicode_supported)
 
 
 def _cell_width(text: str) -> int:
@@ -146,11 +149,21 @@ def _render_terminal(
 def build_dashboard(
     *, mode: str, version: str, base_url: str, status: DashboardStatus, terminal: TerminalStyle,
     rows: int, view: str = "dashboard", logs: Sequence[str] = (),
-    configuration: Sequence[str] = (), scroll: int = 0,
+    configuration: Sequence[str] = (), scroll: int = 0, sessions: Sequence[SessionSnapshot] = (),
+    model_lines: Sequence[str] = (), animations: bool = True, activity: Sequence[int] = (),
+    transition: float = 1.0,
 ) -> TerminalFrame:
-    """Render one bounded viewport; shortcuts remain visible when content scrolls."""
+    """Render a full terminal viewport with a stable banner and bounded content."""
     uptime = "Waiting" if status.uptime is None else f"{int(status.uptime) // 3600:02d}:{int(status.uptime) // 60 % 60:02d}:{int(status.uptime) % 60:02d}"
-    body = [f"    Status       {status.phase}", f"    {status.detail}"]
+    pulse = status.pulse if animations else "."
+    banner = [
+        r"  ____  _______     __     _    ____ ___ ",
+        r" |  _ \| ____\ \   / /    / \  |  _ \_ _|",
+        r" | | | |  _|  \ \ / /    / _ \ | |_) | | ",
+        r" | |_| | |___  \ V /    / ___ \|  __/| | ",
+        r" |____/|_____|  \_/    /_/   \_\_|  |___|",
+    ]
+    body = [f"    {pulse} Status       {status.phase}", f"    {status.detail}"]
     if view == "health" and rows < 22:
         body = [
             f"    Status       {status.phase}", f"    Health       {base_url}/_health",
@@ -170,17 +183,32 @@ def build_dashboard(
     elif view in ("logs", "log_detail"):
         body.extend(["", "  Recent logs" if view == "logs" else "  Log details", "    L toggles details"])
         body.extend((f"    {line}" for line in logs) if logs else ("    No log entries yet",))
+    elif view == "models":
+        body.extend(["", "  Provider models", "    1-5 Provider  R Refresh  / Search"])
+        body.extend(model_lines or ["    No model catalogs have been loaded"])
+    elif view == "sessions":
+        if rows < 22:
+            body = [f"    Status       {status.phase}"]
+        body.extend(["", "  Active sessions"])
+        if not sessions:
+            body.append("    No active model requests")
+        else:
+            for session in sessions:
+                body.append(f"    {session.provider:<10} {session.model or 'unresolved'}  {session.elapsed:>6.1f}s  {session.state}")
+                body.append(f"      {session.cost_label}")
+                body.append(f"      {session.request_id}  {session.mode}  try {session.attempts}  retries {session.retries}  {format_bytes(session.bytes_received)}")
+                body.append(f"      {session.route}")
     elif view == "config":
         body.extend(["", *configuration[3:-1]])
     elif rows < 22:
-        body.extend([
+        body = [f"    Status       {status.phase}",
             f"    Listen       {base_url}",
             "    APIs         Responses + Chat" if mode == "combined" else "    API          Responses",
             "    Providers    Xingchi/FreeGG/ExosAI",
             f"    Uptime       {uptime}",
             f"    Requests     {status.requests:,}  Active {status.active:,}",
             f"    Retries      {status.retries:,}  HTTP errors {status.errors:,}",
-        ])
+        ]
     else:
         body.extend([
             f"    Listen       {base_url}",
@@ -192,16 +220,84 @@ def build_dashboard(
             f"    HTTP errors  {status.errors:,}", "",
             "    Traffic excludes health and stats checks.",
         ])
-    keys = ["", "D Dashboard  H Health  L Logs  C Config", "J/K Scroll   Q Stop   Ctrl+C Stop"]
-    if rows < 12:
-        compact = [f"dev-api-proxy | {status.phase}", f"Requests {status.requests}  Errors {status.errors}"]
-        wrapped = [part for line in compact for part in _wrap_line(line, max(4, terminal.columns))]
-        return TerminalFrame(tuple(wrapped[:max(0, rows - 1)] + ["Q / Ctrl+C Stop"[:terminal.columns]]))
+    if view == "dashboard" and rows >= 22:
+        levels = " .:-=+*#%@"
+        peak = max(1, max(activity, default=1))
+        sparkline = "".join(levels[round(value / peak * (len(levels) - 1))] for value in activity)
+        body[2:] = [
+            f"    Listen       {base_url}",
+            "    Primary API  Responses + Chat Completions" if mode == "combined" else "    Primary API  Responses",
+            "    Provider APIs /xingchi/v1, /freegg/v1, /exosai/v1", "", "  Live traffic",
+            f"    Uptime       {uptime}",
+            f"    Requests     {status.requests:,}    Active       {status.active:,}",
+            f"    Retries      {status.retries:,}    HTTP errors  {status.errors:,}",
+            f"    Activity     [{sparkline}]  requests / second", "", "  Active sessions",
+        ]
+        if sessions:
+            for session in sessions[:4]:
+                body.append(f"    {session.provider:<10} {session.model or 'unresolved'}  {session.elapsed:.1f}s  {session.state}")
+                body.append(f"      {session.cost_label}")
+            if len(sessions) > 4:
+                body.append(f"    +{len(sessions) - 4} more; S opens every active session")
+        else:
+            body.append("    No active model requests; waiting for client traffic")
+    elif view == "dashboard" and sessions:
+        body[1:1] = [f"    {sessions[0].provider}: {sessions[0].model or 'unresolved'}",
+                     f"    {sessions[0].cost_label}"]
+    columns, rows = max(1, terminal.columns), max(1, rows)
+    if rows < 12 or columns < 24:
+        compact = [f"dev-api-proxy | {status.phase} {pulse}", f"Requests {status.requests}  Active {status.active}",
+                   f"Errors {status.errors}", "D Home M Models S Sessions"]
+        wrapped = [part for line in compact for part in _wrap_line(line, columns)]
+        output = wrapped[:rows - 1]
+        output.extend("" for _ in range(rows - len(output) - 1))
+        output.append("Q Stop / Ctrl+C Stop"[:columns])
+        return TerminalFrame(tuple(line + " " * (columns - _cell_width(line)) for line in output))
+    inner = columns - 4
+    reset, accent, muted = ("\x1b[0m", "\x1b[1m", "\x1b[2m") if terminal.color else ("", "", "")
+    tl, tr, bl, br, h, v, ml, mr = ("╭", "╮", "╰", "╯", "─", "│", "├", "┤") if terminal.unicode else (
+        "+", "+", "+", "+", "-", "|", "+", "+")
+
+    def rule(left: str, right: str) -> str:
+        return f"{muted}{left}{h * (columns - 2)}{right}{reset}"
+
+    def row(text: str, ink: str = "") -> str:
+        return f"{muted}{v}{reset} {ink}{text}{reset}{' ' * max(0, inner - _cell_width(text))} {muted}{v}{reset}"
+
+    def wrap(text: str) -> list[str]:
+        return _wrap_line("".join(char if char.isprintable() else " " for char in text), inner)
+
     title_mode = "All APIs" if mode == "combined" else mode
-    return _render_terminal(
-        ["", f"  dev-api-proxy | {title_mode} | v{version}", "", *body, ""], terminal,
-        max_rows=rows, scroll=scroll, footer=keys,
-    )
+    title = f"dev-api-proxy | {title_mode} | v{version}"
+    nav = "D Dashboard  M Models  S Sessions  H Health  L Logs  C Config"
+    if columns < 65:
+        nav = "D Dashboard M Models S Sessions\nH Health L Logs C Config"
+    output = [rule(tl, tr), *(row(part, accent) for part in wrap(title))]
+    if view == "dashboard" and rows >= 30 and columns >= 66:
+        reveal = round(max(0.0, min(1.0, transition)) * inner)
+        for line in banner:
+            visible = line[:reveal]
+            center = max(0, (inner - len(line)) // 2)
+            output.append(row(" " * center + visible, accent))
+        output.append(row("LOCAL GATEWAY / LIVE OPERATIONS", muted))
+    elif view == "dashboard" and rows >= 12:
+        output.append(row("DEV API PROXY", accent))
+    output.extend(row(part, accent if view.split("_")[0] in part.lower() else "")
+                  for line in nav.splitlines() for part in wrap(line))
+    output.append(rule(ml, mr))
+    footer = (["1-5 Provider  R Refresh  / Search"] if view == "models" else
+              ["J/K Scroll  A Motion" if columns < 65 else
+               f"J/K Scroll  A Motion {'on' if animations else 'off'}  |  {view.replace('_', ' ').title()}" ]) + [
+              "Q Stop   Ctrl+C Stop"]
+    footer_lines = [row(part, muted) for line in footer for part in wrap(line)]
+    content = [(part, line.startswith("  ") and not line.startswith("    "))
+               for line in body for part in wrap(line[4:] if line.startswith("    ") else line.strip())]
+    capacity = max(1, rows - len(output) - len(footer_lines) - 2)
+    start = min(max(0, scroll), max(0, len(content) - capacity))
+    output.extend(row(part, accent if heading else "") for part, heading in content[start:start + capacity])
+    output.extend(row("") for _ in range(max(0, rows - len(output) - len(footer_lines) - 2)))
+    output.extend([rule(ml, mr), *footer_lines, rule(bl, br)])
+    return TerminalFrame(tuple(output[:rows]), start)
 
 
 def format_bytes(size: int) -> str:

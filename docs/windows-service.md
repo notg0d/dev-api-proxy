@@ -68,6 +68,62 @@ Press `Ctrl+C` to stop an interactive worker. If the dashboard is visible, you c
 The worker stops accepting connections and gives active requests up to five seconds to finish.
 It cancels requests that exceed this time.
 
+### Dashboard pages
+
+The dashboard fills the terminal viewport and reflows when the window is resized.
+Wide windows show the ASCII banner, traffic history, and active requests together.
+Smaller windows use a compact banner and scrollable content with fixed navigation and stop controls.
+Updates redraw changed rows; motion pauses with `A` or starts disabled with `PROXY_TUI_ANIMATIONS=0`.
+
+| Key | Action |
+| --- | --- |
+| `D` | Dashboard, traffic counters, and active model requests |
+| `M` | Provider model catalogs |
+| `S` | Active requests with provider, model, estimated USD cost, elapsed time, state, attempts, retries, and response bytes |
+| `H` | Local listener health |
+| `L` | Recent logs; press again for details |
+| `C` | Provider routes and runtime settings |
+| `1`–`5` on Models | Primary, Xingchi, Xingchi Anthropic, FreeGG, or ExosAI |
+| `R` on Models | Reload the selected provider catalog |
+| `/` on Models | Search model IDs; Enter finishes editing, Escape clears the filter outside editing |
+| `J`/`K`, arrows, Page Up/Down | Scroll the current page |
+| `A` | Pause or resume motion |
+| `Q` / `Ctrl+C` | Gracefully stop the worker |
+
+Model discovery makes read-only requests through the local provider routes using the server's loaded `.env` credentials.
+It does not generate text or send provider keys from the dashboard.
+Xingchi Anthropic discovery uses its separate key when configured, then the general Xingchi key.
+Catalogs are cached in memory; loading, empty, missing-key, and error states are displayed explicitly.
+Changing `.env` requires restarting the worker to load the new values.
+
+Sessions are in-flight API requests in the current worker, not a persistent conversation history.
+Completed, failed, and cancelled requests disappear after cleanup. Health checks and model discovery do not appear as sessions.
+
+Each active request shows an estimated USD cost on the Dashboard and Sessions pages.
+`rough` uses approximately one token per four text characters until provider usage arrives; reported usage replaces that estimate.
+`usage` uses the token counts reported by Responses, Chat Completions, Anthropic Messages, or Gemini, including reported cache and reasoning tokens.
+Amounts below $0.0001 are displayed as `<$0.0001`.
+
+Default prices are an offline [models.dev](https://models.dev/api.json) snapshot from 2026-12-11 for OpenAI, Anthropic, and Google model IDs.
+`list price` is a reference estimate; reseller rates, account discounts, service tiers, image/audio/tool fees, and cache-storage charges can differ.
+Unknown model IDs show `price unavailable` rather than a zero cost. No billing or extra token-counting request is made.
+
+To use your provider's rates, set `PROXY_MODEL_PRICING` in `.env` as a JSON object with USD prices per one million tokens:
+
+```dotenv
+PROXY_MODEL_PRICING={"xingchi/gpt-5":{"input":1.25,"output":10,"cache_read":0.125},"claude-sonnet-4-6":{"input":3,"output":15,"cache_read":0.3,"cache_write":3.75}}
+```
+
+Exact `provider/model` entries take precedence over plain model entries, which take precedence over the built-in snapshot.
+Provider names are `primary`, `xingchi`, `xingchi-anthropic` for the separate `/xingchi/antigravity/` namespace, `freegg`, and `exosai`.
+`input` and `output` are required nonnegative finite rates; optional `cache_read` and `cache_write` default to `input`.
+Zero is a valid configured rate. Invalid configuration shows `invalid pricing config` without logging the configuration value.
+Restart the worker after changing `.env`.
+
+Costs cover the active request, including reported usage from earlier attempts. Attempts without reported usage cannot be billed exactly and leave the estimate marked `rough`.
+Rough estimates omit nontext input and hidden reasoning. Provider-reported output totals already include OpenAI/Anthropic reasoning; Gemini thought tokens are added to candidate tokens.
+The snapshot's published context tiers are selected by prompt token count. Custom rates apply one flat tier.
+
 Python defaults to loopback. For a controlled LAN deployment:
 
 ```powershell

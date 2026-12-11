@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from decimal import Decimal
 import json
 import logging
 import os
 import re
 from secrets import token_hex
 import time
+
+from session_cost import SessionUsage
 
 
 logger = logging.getLogger("dev-api-proxy.requests")
@@ -106,6 +109,7 @@ class RequestTrace:
     endpoint: str = ""
     attempts: int = 0
     retries: int = 0
+    bytes_received: int = 0
     upstream_status: int | None = None
     upstream_id: str = ""
     status: int | None = None
@@ -118,11 +122,13 @@ class RequestTrace:
     reason: str = ""
     code: str = ""
     phase: str = ""
+    usage: SessionUsage = field(default_factory=SessionUsage)
 
     def note_problem(self, origin: str, reason: str, code: object = "", phase: str = "") -> None:
         self.origin, self.reason, self.code, self.phase = origin, _label(reason), _label(code), _label(phase)
 
     def note_payload(self, obj: dict, status: int | None) -> None:
+        self.usage.observe(obj)
         problem = payload_problem(obj, error_status=(status or self.status or 0) >= 400)
         if problem is not None:
             outcome, code, message = problem
@@ -204,6 +210,65 @@ class RequestTrace:
 current: ContextVar[RequestTrace | None] = ContextVar("proxy_request_trace", default=None)
 
 
+@dataclass(frozen=True, slots=True)
+class SessionSnapshot:
+    request_id: str
+    provider: str
+    model: str
+    route: str
+    elapsed: float
+    attempts: int
+    retries: int
+    mode: str
+    state: str
+    bytes_received: int
+    estimated_cost_usd: Decimal | None = None
+    cost_basis: str = "price unavailable"
+
+    @property
+    def cost_label(self) -> str:
+        if self.estimated_cost_usd is None:
+            return f"Est cost: {self.cost_basis}"
+        amount = ("<$0.0001" if 0 < self.estimated_cost_usd < Decimal("0.0001")
+                  else f"${self.estimated_cost_usd:.4f}")
+        return f"Est {amount} ({self.cost_basis})"
+
+
+_active_requests: dict[str, RequestTrace] = {}
+
+
+def register_request(trace: RequestTrace) -> None:
+    _active_requests[trace.request_id] = trace
+
+
+def unregister_request(trace: RequestTrace) -> None:
+    _active_requests.pop(trace.request_id, None)
+
+
+def active_sessions() -> tuple[SessionSnapshot, ...]:
+    now = time.monotonic()
+    return tuple(
+        SessionSnapshot(
+            request_id=trace.request_id,
+            provider=_label(trace.provider) or "unknown",
+            model=_label(trace.model),
+            route=trace.route,
+            elapsed=max(0.0, now - trace.started_at),
+            attempts=trace.attempts,
+            retries=trace.retries,
+            mode=trace.mode,
+            state=trace.terminal or ("streaming" if trace.mode == "sse" else "active"),
+            bytes_received=trace.bytes_received,
+            estimated_cost_usd=estimate[0],
+            cost_basis=estimate[1],
+        )
+        for trace in _active_requests.values()
+        for estimate in (trace.usage.estimate(
+            "xingchi-anthropic" if (trace.routed or trace.route).startswith("/xingchi/antigravity/") else trace.provider, trace.model,
+        ),)
+    )
+
+
 def route_request(*, provider: str = "", model: object = None, routed: str = "") -> None:
     if (trace := current.get()) is not None:
         if provider:
@@ -216,6 +281,9 @@ def route_request(*, provider: str = "", model: object = None, routed: str = "")
 
 def begin_attempt(host: str, path: str, *, retry: bool) -> None:
     if (trace := current.get()) is not None:
+        if trace.attempts:
+            provider = "xingchi-anthropic" if (trace.routed or trace.route).startswith("/xingchi/antigravity/") else trace.provider
+            trace.usage.next_attempt(provider, trace.model)
         trace.attempts += 1
         trace.retries += int(retry)
         endpoint = re.search(r"/(?:backend-api/codex|antigravity|v1beta|v1)/.*$", path)
@@ -278,6 +346,7 @@ def observe_event(event: str, payload: dict | None, marker: str) -> None:
         return
     event = event.lower()
     if isinstance(payload, dict):
+        trace.usage.observe(payload, event)
         if (problem := payload_problem(payload)) is not None:
             outcome, code, message = problem
             stream_end(outcome, "incomplete_response" if outcome == "incomplete" else error_reason(code, message), code)
