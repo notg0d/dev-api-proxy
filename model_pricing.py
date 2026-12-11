@@ -13,6 +13,7 @@ class ModelPrice:
     output: Decimal
     cache_read: Decimal
     cache_write: Decimal
+    inferred: bool = False
 
 
 _REFERENCE = {
@@ -132,7 +133,10 @@ def _configured_prices(raw: str) -> dict[str, ModelPrice] | None:
             decimals = [Decimal(str(rate)) for rate in rates]
             if any(not rate.is_finite() or rate < 0 or rate > 1000000 for rate in decimals):
                 return None
-            prices[key] = ModelPrice(*decimals)
+            inferred = value.get("inferred", False)
+            if not isinstance(inferred, bool):
+                return None
+            prices[key] = ModelPrice(*decimals, inferred=inferred)
         return prices
     except (ValueError, KeyError, InvalidOperation, RecursionError):
         return None
@@ -142,9 +146,9 @@ def model_price(provider: str, model: str, input_tokens: int) -> tuple[ModelPric
     prices = _configured_prices(os.environ.get("PROXY_MODEL_PRICING", ""))
     if prices is None:
         return None, "invalid pricing config"
-    for key in (provider + "/" + model, model):
+    for key in (provider + "/" + model, provider + "/*", model):
         if key in prices:
-            return prices[key], "configured"
+            return prices[key], "inferred price" if prices[key].inferred else "configured"
     reference = _REFERENCE.get(model.removeprefix("models/"))
     if reference is None:
         return None, "price unavailable"

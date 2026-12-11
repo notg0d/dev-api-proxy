@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 import os
+import re
 import shutil
 import sys
 import unicodedata
@@ -53,7 +55,8 @@ def terminal_style(width: int | None = None, color: bool | None = None) -> Termi
     if width <= 0:
         return None
     if color is None:
-        color = os.name != "nt" or bool(os.environ.get("WT_SESSION") or os.environ.get("ANSICON")
+        color = os.name != "nt" or bool(os.environ.get("FORCE_COLOR", "0") != "0"
+                                          or os.environ.get("WT_SESSION") or os.environ.get("ANSICON")
                                           or os.environ.get("TERM", "").startswith("xterm"))
     unicode_supported = True
     try:
@@ -64,8 +67,60 @@ def terminal_style(width: int | None = None, color: bool | None = None) -> Termi
 
 
 def _cell_width(text: str) -> int:
+    text = re.sub(r"\x1b\[[0-9;]*m", "", text)
     return sum(0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in ("W", "F")
                else 1 for char in text)
+
+
+def _traffic_plot(
+    values: Sequence[float], durations: Sequence[float], *, width: int, height: int,
+    age: float, unicode: bool,
+) -> tuple[list[str], float, float, float]:
+    """Draw completed measurements on a fixed 60-second axis; gaps stay blank."""
+    spans = durations if durations else [1.0] * len(values)
+    intervals = []
+    end = -max(0.0, age)
+    for value, duration in reversed(tuple(zip(values, spans))):
+        intervals.append((end - duration, end, value))
+        end -= duration
+    intervals = [(max(left, -60.0), min(right, 0.0), value) for left, right, value in intervals
+                 if right > -60.0 and left < 0.0]
+    measured_peak = max((value for _, _, value in intervals), default=0.0)
+    peak = max(1.0, math.ceil(measured_peak))
+    cells = []
+    for column in range(width):
+        instant = -60.0 + (column + 0.5) * 60.0 / width
+        value = next((value for left, right, value in intervals if left <= instant < right), None)
+        cells.append(value)
+    levels = " ▁▂▃▄▅▆▇█" if unicode else " .:-=+*#@"
+    lines = []
+    for row in range(height):
+        line = ""
+        for value in cells:
+            filled = 0.0 if value is None else value / peak * height - (height - row - 1)
+            level = max(0, min(8, round(filled * 8)))
+            line += levels[level] if value is not None else " "
+        label = f"{peak:>5g}" if row == 0 else "    0" if row == height - 1 else "     "
+        lines.append(f"{label} {'│' if unicode else '|'} {line}")
+    observed = sum(right - left for left, right, _ in intervals)
+    mean = sum(value * (right - left) for left, right, value in intervals) / observed if observed else 0.0
+    return lines, peak, mean, measured_peak
+
+
+def _motion_ribbon(width: int, instant: float, unicode: bool) -> str:
+    position = instant * 18 % (width + 12) - 6
+    output = []
+    for cell in range(width):
+        distance = position - cell
+        if 0 <= distance < 1:
+            output.append("▏▎▍▌▋▊▉█"[min(7, int((1 - distance) * 8))] if unicode else ">")
+        elif 1 <= distance < 3:
+            output.append("▓" if unicode else "=")
+        elif 3 <= distance < 6:
+            output.append("▒" if unicode else "-")
+        else:
+            output.append("─" if unicode else "-")
+    return "".join(output)
 
 
 def _wrap_line(text: str, columns: int) -> list[str]:
@@ -150,111 +205,21 @@ def build_dashboard(
     *, mode: str, version: str, base_url: str, status: DashboardStatus, terminal: TerminalStyle,
     rows: int, view: str = "dashboard", logs: Sequence[str] = (),
     configuration: Sequence[str] = (), scroll: int = 0, sessions: Sequence[SessionSnapshot] = (),
-    model_lines: Sequence[str] = (), animations: bool = True, activity: Sequence[int] = (),
-    transition: float = 1.0,
+    model_lines: Sequence[str] = (), animations: bool = True, activity: Sequence[float] = (),
+    transition: float = 1.0, motion_time: float = 0.0, previous_view: str = "dashboard",
+    activity_durations: Sequence[float] = (), sample_age: float = 0.0,
 ) -> TerminalFrame:
-    """Render a full terminal viewport with a stable banner and bounded content."""
-    uptime = "Waiting" if status.uptime is None else f"{int(status.uptime) // 3600:02d}:{int(status.uptime) // 60 % 60:02d}:{int(status.uptime) % 60:02d}"
-    pulse = status.pulse if animations else "."
-    banner = [
-        r"  ____  _______     __     _    ____ ___ ",
-        r" |  _ \| ____\ \   / /    / \  |  _ \_ _|",
-        r" | | | |  _|  \ \ / /    / _ \ | |_) | | ",
-        r" | |_| | |___  \ V /    / ___ \|  __/| | ",
-        r" |____/|_____|  \_/    /_/   \_\_|  |___|",
-    ]
-    body = [f"    {pulse} Status       {status.phase}", f"    {status.detail}"]
-    if view == "health" and rows < 22:
-        body = [
-            f"    Status       {status.phase}", f"    Health       {base_url}/_health",
-            "    Identity     verified" if status.phase == "Ready" else "    Identity     unverified",
-            "    APIs         Responses + Chat" if mode == "combined" else "    API          Responses",
-            "    Providers    Xingchi/FreeGG/ExosAI", f"    Uptime       {uptime}",
-        ]
-    elif view == "health":
-        body.extend([
-            "", "  Listener health", f"    Health       {base_url}/_health",
-            f"    Identity     {'dev-api-proxy (verified)' if status.phase == 'Ready' else 'Not currently verified'}",
-            f"    API          {'Responses + Chat Completions' if mode == 'combined' else 'Responses'}",
-            "    Provider APIs /xingchi/v1, /freegg/v1, /exosai/v1",
-            f"    Uptime       {uptime}", "",
-            "    Checks the local listener; provider availability is not tested.",
-        ])
-    elif view in ("logs", "log_detail"):
-        body.extend(["", "  Recent logs" if view == "logs" else "  Log details", "    L toggles details"])
-        body.extend((f"    {line}" for line in logs) if logs else ("    No log entries yet",))
-    elif view == "models":
-        body.extend(["", "  Provider models", "    1-5 Provider  R Refresh  / Search"])
-        body.extend(model_lines or ["    No model catalogs have been loaded"])
-    elif view == "sessions":
-        if rows < 22:
-            body = [f"    Status       {status.phase}"]
-        body.extend(["", "  Active sessions"])
-        if not sessions:
-            body.append("    No active model requests")
-        else:
-            for session in sessions:
-                body.append(f"    {session.provider:<10} {session.model or 'unresolved'}  {session.elapsed:>6.1f}s  {session.state}")
-                body.append(f"      {session.cost_label}")
-                body.append(f"      {session.request_id}  {session.mode}  try {session.attempts}  retries {session.retries}  {format_bytes(session.bytes_received)}")
-                body.append(f"      {session.route}")
-    elif view == "config":
-        body.extend(["", *configuration[3:-1]])
-    elif rows < 22:
-        body = [f"    Status       {status.phase}",
-            f"    Listen       {base_url}",
-            "    APIs         Responses + Chat" if mode == "combined" else "    API          Responses",
-            "    Providers    Xingchi/FreeGG/ExosAI",
-            f"    Uptime       {uptime}",
-            f"    Requests     {status.requests:,}  Active {status.active:,}",
-            f"    Retries      {status.retries:,}  HTTP errors {status.errors:,}",
-        ]
-    else:
-        body.extend([
-            f"    Listen       {base_url}",
-            f"    Primary API  {'Responses + Chat Completions' if mode == 'combined' else 'Responses'}",
-            "    Provider APIs /xingchi/v1, /freegg/v1, /exosai/v1",
-            "", "  Live traffic",
-            f"    Uptime       {uptime}", f"    Requests     {status.requests:,}",
-            f"    Active       {status.active:,}", f"    Retries      {status.retries:,}",
-            f"    HTTP errors  {status.errors:,}", "",
-            "    Traffic excludes health and stats checks.",
-        ])
-    if view == "dashboard" and rows >= 22:
-        levels = " .:-=+*#%@"
-        peak = max(1, max(activity, default=1))
-        sparkline = "".join(levels[round(value / peak * (len(levels) - 1))] for value in activity)
-        body[2:] = [
-            f"    Listen       {base_url}",
-            "    Primary API  Responses + Chat Completions" if mode == "combined" else "    Primary API  Responses",
-            "    Provider APIs /xingchi/v1, /freegg/v1, /exosai/v1", "", "  Live traffic",
-            f"    Uptime       {uptime}",
-            f"    Requests     {status.requests:,}    Active       {status.active:,}",
-            f"    Retries      {status.retries:,}    HTTP errors  {status.errors:,}",
-            f"    Activity     [{sparkline}]  requests / second", "", "  Active sessions",
-        ]
-        if sessions:
-            for session in sessions[:4]:
-                body.append(f"    {session.provider:<10} {session.model or 'unresolved'}  {session.elapsed:.1f}s  {session.state}")
-                body.append(f"      {session.cost_label}")
-            if len(sessions) > 4:
-                body.append(f"    +{len(sessions) - 4} more; S opens every active session")
-        else:
-            body.append("    No active model requests; waiting for client traffic")
-    elif view == "dashboard" and sessions:
-        body[1:1] = [f"    {sessions[0].provider}: {sessions[0].model or 'unresolved'}",
-                     f"    {sessions[0].cost_label}"]
     columns, rows = max(1, terminal.columns), max(1, rows)
+    uptime = "Waiting" if status.uptime is None else f"{int(status.uptime) // 3600:02d}:{int(status.uptime) // 60 % 60:02d}:{int(status.uptime) % 60:02d}"
     if rows < 12 or columns < 24:
-        compact = [f"dev-api-proxy | {status.phase} {pulse}", f"Requests {status.requests}  Active {status.active}",
+        compact = [f"dev-api-proxy | {status.phase}", f"Requests {status.requests}  Active {status.active}",
                    f"Errors {status.errors}", "D Home M Models S Sessions"]
-        wrapped = [part for line in compact for part in _wrap_line(line, columns)]
-        output = wrapped[:rows - 1]
+        output = [part for line in compact for part in _wrap_line(line, columns)][:rows - 1]
         output.extend("" for _ in range(rows - len(output) - 1))
         output.append("Q Stop / Ctrl+C Stop"[:columns])
         return TerminalFrame(tuple(line + " " * (columns - _cell_width(line)) for line in output))
     inner = columns - 4
-    reset, accent, muted = ("\x1b[0m", "\x1b[1m", "\x1b[2m") if terminal.color else ("", "", "")
+    reset, bold, muted, accent, selected = ("\x1b[0m", "\x1b[1m", "\x1b[2m", "\x1b[36m", "\x1b[7m") if terminal.color else ("", "", "", "", "")
     tl, tr, bl, br, h, v, ml, mr = ("╭", "╮", "╰", "╯", "─", "│", "├", "┤") if terminal.unicode else (
         "+", "+", "+", "+", "-", "|", "+", "+")
 
@@ -267,34 +232,163 @@ def build_dashboard(
     def wrap(text: str) -> list[str]:
         return _wrap_line("".join(char if char.isprintable() else " " for char in text), inner)
 
-    title_mode = "All APIs" if mode == "combined" else mode
-    title = f"dev-api-proxy | {title_mode} | v{version}"
-    nav = "D Dashboard  M Models  S Sessions  H Health  L Logs  C Config"
-    if columns < 65:
-        nav = "D Dashboard M Models S Sessions\nH Health L Logs C Config"
-    output = [rule(tl, tr), *(row(part, accent) for part in wrap(title))]
-    if view == "dashboard" and rows >= 30 and columns >= 66:
-        reveal = round(max(0.0, min(1.0, transition)) * inner)
-        for line in banner:
-            visible = line[:reveal]
-            center = max(0, (inner - len(line)) // 2)
-            output.append(row(" " * center + visible, accent))
-        output.append(row("LOCAL GATEWAY / LIVE OPERATIONS", muted))
-    elif view == "dashboard" and rows >= 12:
-        output.append(row("DEV API PROXY", accent))
-    output.extend(row(part, accent if view.split("_")[0] in part.lower() else "")
-                  for line in nav.splitlines() for part in wrap(line))
+    title_mode = "All APIs" if mode == "combined" else "Responses"
+    title = "<> dev-api-proxy"
+    suffix = f"{title_mode} / v{version}"
+    output = [rule(tl, tr)]
+    if inner >= len(title) + len(suffix) + 6:
+        gap = inner - len(title) - len(suffix)
+        middle = " " * gap
+        if gap >= 30:
+            ribbon = _motion_ribbon(min(36, gap - 14), motion_time if animations else 0.0, terminal.unicode)
+            middle = f"  {muted}UI motion {accent}{ribbon}{reset}" + " " * (gap - 12 - len(ribbon))
+        output.append(row(bold + title + reset + middle + muted + suffix))
+    else:
+        output.extend(row(part, bold) for part in wrap(f"{title} | {title_mode}"))
+    if rows >= 22:
+        badge = "●" if terminal.unicode else "*"
+        status_ink = "\x1b[31m" if terminal.color and status.phase == "Unavailable" else accent
+        if inner >= len(base_url) + len(status.phase) + 5:
+            status_text = f"{status_ink}{badge} {status.phase}{reset}  {base_url}"
+            if _cell_width(status_text) + len(status.detail) + 3 <= inner:
+                status_text += f"   {status.detail}"
+            output.append(row(status_text))
+    tabs = [("dashboard", "D Dashboard"), ("models", "M Models"), ("sessions", "S Sessions"),
+            ("health", "H Health"), ("logs", "L Logs"), ("config", "C Config")]
+    positions = {}
+    nav_plain = ""
+    nav_styled = ""
+    for name, label in tabs:
+        gap = 2 if nav_plain else 0
+        positions[name] = (_cell_width(nav_styled) + gap, len(label))
+        is_selected = view.split("_")[0] == name
+        value = f"{selected}{bold}{label}{reset}" if is_selected and terminal.color else f"[{label}]" if is_selected else label
+        if not terminal.color:
+            positions[name] = (len(nav_plain) + gap, len(value))
+        nav_plain += ("  " if nav_plain else "") + (f"[{label}]" if is_selected else label)
+        nav_styled += ("  " if nav_styled else "") + value
+    if _cell_width(nav_styled) <= inner:
+        output.append(row(nav_styled))
+        if rows >= 24:
+            target, length = positions.get(view.split("_")[0], (0, 11))
+            origin = positions.get(previous_view.split("_")[0], (target, length))[0]
+            progress = max(0.0, min(1.0, transition)) if animations else 1.0
+            start = min(inner - length, round(origin + (target - origin) * progress))
+            output.append(row(" " * max(0, start) + ("━" if terminal.unicode else "=") * min(length, inner), accent))
+    else:
+        nav_row = ""
+        for name, label in tabs:
+            item = f"[{label}]" if view.split("_")[0] == name else label
+            if _cell_width(nav_row) + len(item) + 2 > inner:
+                output.append(row(nav_row, bold))
+                nav_row = ""
+            nav_row += ("  " if nav_row else "") + item
+        output.extend(row(part, bold) for part in wrap(nav_row))
     output.append(rule(ml, mr))
-    footer = (["1-5 Provider  R Refresh  / Search"] if view == "models" else
-              ["J/K Scroll  A Motion" if columns < 65 else
-               f"J/K Scroll  A Motion {'on' if animations else 'off'}  |  {view.replace('_', ' ').title()}" ]) + [
-              "Q Stop   Ctrl+C Stop"]
-    footer_lines = [row(part, muted) for line in footer for part in wrap(line)]
-    content = [(part, line.startswith("  ") and not line.startswith("    "))
-               for line in body for part in wrap(line[4:] if line.startswith("    ") else line.strip())]
+    footer = (["1-5 Provider  R Refresh  / Search"] if view == "models" else [
+        f"J/K Scroll  A Motion {'on' if animations else 'off'}"]) + ["Q Stop   Ctrl+C Stop"]
+    footer_lines = [row(part) for line in footer for part in wrap(line)]
     capacity = max(1, rows - len(output) - len(footer_lines) - 2)
+    content: list[tuple[str, str]] = []
+
+    def add(text: str = "", ink: str = "") -> None:
+        content.extend((part, ink) for part in wrap(text))
+
+    pending = bool(status.active) or status.phase == "Starting" or any("loading" in line.lower() for line in model_lines)
+    spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" if terminal.unicode else "|/-\\"
+    indicator = spinner[int(motion_time * 12) % len(spinner)] if pending and animations else "·" if terminal.unicode else "."
+    if view == "dashboard":
+        if rows < 22:
+            add(f"Status       {status.phase}", bold)
+            if sessions:
+                add(f"{sessions[0].provider}: {sessions[0].model or 'unresolved'}")
+                add(sessions[0].cost_label)
+                add(sessions[0].tps_label)
+            add(f"Listen       {base_url}")
+            add("APIs         Responses + Chat" if mode == "combined" else "API          Responses")
+            add("Providers    Xingchi/FreeGG/ExosAI")
+            add(f"Uptime       {uptime}")
+            add(f"Requests     {status.requests:,}  Active       {status.active:,}")
+            add(f"Retries      {status.retries:,}  HTTP errors {status.errors:,}")
+        else:
+            overview = ["Overview", f"Requests     {status.requests:,}    Active       {status.active:,}    Uptime {uptime}",
+                f"Retries   {status.retries:,}     HTTP errors  {status.errors:,}",
+                "Primary API  Responses + Chat Completions" if mode == "combined" else "Primary API  Responses",
+                "Provider APIs /xingchi/v1, /freegg/v1, /exosai/v1"]
+            if columns >= 110 and rows >= 32:
+                left_width = max(_cell_width(line) for line in overview) + 4
+                routes = ["Routes / active requests"]
+                for index, provider in enumerate(("primary", "xingchi", "freegg", "exosai")):
+                    count = sum(session.provider == provider for session in sessions)
+                    track = (_motion_ribbon(10, motion_time + index, terminal.unicode) if count and animations
+                             else ("─" if terminal.unicode else "-") * 10)
+                    routes.append(f"{provider:<8} {track} {count:>2}")
+                for index, (left_text, right_text) in enumerate(zip(overview, routes)):
+                    add(left_text + " " * (left_width - _cell_width(left_text)) + right_text, bold if index == 0 else "")
+            else:
+                for index, line in enumerate(overview):
+                    add(line, bold if index == 0 else "")
+            add()
+            latest = activity[-1] if activity else 0.0
+            plot_height = 4 if capacity >= 20 else 2 if capacity >= 16 else 1
+            plot, peak, mean, measured_peak = _traffic_plot(activity, activity_durations, width=max(1, inner - 8),
+                height=plot_height, age=sample_age if animations else 0.0, unicode=terminal.unicode)
+            add("Traffic / requests per second / 60s", bold)
+            add(f"{latest:.1f} now   {mean:.1f} avg   {measured_peak:.1f} peak", accent)
+            if capacity >= 15:
+                content.extend((line, accent) for line in plot)
+                add(f"{'-60s':>7} {' ' * max(0, inner - 18)}now / 0-{peak:g}", muted)
+            else:
+                content.extend((line, accent) for line in plot)
+            add()
+            add(f"{indicator} Active sessions / {len(sessions)}", bold)
+            if not sessions:
+                add("No active model requests; waiting for client traffic")
+            for session in sessions[:4]:
+                add(f"{session.provider:<10} {session.model or 'unresolved'}  {session.elapsed:.1f}s  {session.state}")
+                add(f"  {session.cost_label}")
+                add(f"  {session.tps_label}")
+            if len(sessions) > 4:
+                add(f"+{len(sessions) - 4} more / S opens all sessions", muted)
+    elif view == "sessions":
+        add(f"{indicator} Active sessions / {len(sessions)}", bold)
+        if not sessions:
+            add("No active model requests")
+            add("Send a model request to this listener to see live details.")
+        for session in sessions:
+            add(f"{session.provider:<10} {session.model or 'unresolved'}  {session.elapsed:.1f}s  {session.state}", bold)
+            add(f"  {session.cost_label}")
+            add(f"  {session.tps_label}", accent)
+            add(f"  {session.request_id}  {session.mode}  try {session.attempts}  retries {session.retries}  {format_bytes(session.bytes_received)}")
+            add(f"  {session.route}")
+            add()
+    elif view == "models":
+        add(f"{indicator} Provider models", bold)
+        add("1-5 Provider  R Refresh  / Search", muted)
+        for line in model_lines or ("No model catalogs have been loaded",):
+            add(line.strip())
+    elif view == "health":
+        add("Listener health", bold)
+        add(f"Status       {status.phase}")
+        add(f"Health       {base_url}/_health")
+        add("Identity     verified" if status.phase == "Ready" else "Identity     unverified")
+        add("APIs         Responses + Chat Completions" if mode == "combined" else "API          Responses")
+        add("Providers    Xingchi/FreeGG/ExosAI" if columns < 60 else "Provider APIs /xingchi/v1, /freegg/v1, /exosai/v1")
+        add(f"Uptime       {uptime}")
+        if rows >= 22:
+            add("Checks the local listener; provider availability is not tested.", muted)
+    elif view in ("logs", "log_detail"):
+        add("Recent logs" if view == "logs" else "Log details", bold)
+        add("L toggles details", muted)
+        for line in logs or ("No log entries yet",):
+            add(line)
+    elif view == "config":
+        for line in configuration[3:-1]:
+            add(line.strip(), bold if line.startswith("  ") and not line.startswith("    ") else "")
+    if status.phase != "Ready" and view != "health" and not (view == "dashboard" and rows < 22):
+        content[0:0] = [(part, bold) for part in wrap(f"{status.phase} / {status.detail}")]
     start = min(max(0, scroll), max(0, len(content) - capacity))
-    output.extend(row(part, accent if heading else "") for part, heading in content[start:start + capacity])
+    output.extend(row(part, ink) for part, ink in content[start:start + capacity])
     output.extend(row("") for _ in range(max(0, rows - len(output) - len(footer_lines) - 2)))
     output.extend([rule(ml, mr), *footer_lines, rule(bl, br)])
     return TerminalFrame(tuple(output[:rows]), start)

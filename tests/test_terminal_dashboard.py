@@ -1,6 +1,7 @@
 """Exercise readiness, measured traffic, console navigation, and graceful exits."""
 
 import asyncio
+import codecs
 from contextlib import closing
 import io
 from decimal import Decimal
@@ -52,13 +53,17 @@ class ConsoleSession:
         self.reader.start()
 
     def read_output(self):
-        for char in iter(lambda: self.process.stdout.read(1), ""):
-            self.chunks.put(char)
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        for chunk in iter(lambda: self.process.stdout.buffer.read1(4096), b""):
+            self.chunks.put(decoder.decode(chunk))
+        self.chunks.put(decoder.decode(b"", final=True))
         self.chunks.put(None)
 
     def until(self, text):
         deadline = time.monotonic() + 15
         while text not in re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", self.transcript):
+            if time.monotonic() >= deadline:
+                raise AssertionError("Timed out before " + text + ": " + self.transcript[-2000:])
             try:
                 char = self.chunks.get(timeout=max(0.01, deadline - time.monotonic()))
             except queue.Empty:

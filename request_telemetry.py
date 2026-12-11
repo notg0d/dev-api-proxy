@@ -224,6 +224,14 @@ class SessionSnapshot:
     bytes_received: int
     estimated_cost_usd: Decimal | None = None
     cost_basis: str = "price unavailable"
+    output_tokens: int = 0
+    output_rough: bool = True
+
+    @property
+    def tps_label(self) -> str:
+        if self.elapsed <= 0 or self.output_tokens == 0 and self.output_rough:
+            return "TPS waiting for output"
+        return f"TPS {self.output_tokens / self.elapsed:.1f} avg ({'rough' if self.output_rough else 'usage'})"
 
     @property
     def cost_label(self) -> str:
@@ -261,6 +269,8 @@ def active_sessions() -> tuple[SessionSnapshot, ...]:
             bytes_received=trace.bytes_received,
             estimated_cost_usd=estimate[0],
             cost_basis=estimate[1],
+            output_tokens=trace.usage.total_output_tokens,
+            output_rough=trace.usage.output_rough,
         )
         for trace in _active_requests.values()
         for estimate in (trace.usage.estimate(

@@ -88,8 +88,8 @@ For example, after an approved release commit and tag exist:
 
 ```powershell
 git push origin main
-git push origin v1.13.0
-gh release create v1.13.0 --verify-tag --title "dev-api-proxy v1.13.0" --notes-file docs/releases/v1.13.0.md
+git push origin v1.14.0
+gh release create v1.14.0 --verify-tag --title "dev-api-proxy v1.14.0" --notes-file docs/releases/v1.14.0.md
 ```
 
 These commands publish work. Do not run them without release authorization.

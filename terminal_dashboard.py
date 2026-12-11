@@ -151,10 +151,14 @@ class Dashboard:
         self.animations = os.environ.get("PROXY_TUI_ANIMATIONS", "1") != "0"
         self.previous_frame: tuple[str, ...] = ()
         self.previous_size = (0, 0)
-        self.activity: deque[int] = deque([0] * 32, maxlen=32)
+        self.activity: deque[float] = deque(maxlen=60)
+        self.activity_durations: deque[float] = deque(maxlen=60)
         self.last_requests = int(stats.get("http_requests_total", 0))
+        self.last_sample_at = time.monotonic()
         self.model_refresh_requested = False
         self.view_started_at = time.monotonic()
+        self.motion_started_at = self.view_started_at
+        self.previous_view = "dashboard"
         self.discovery = ModelDiscovery(self.base_url)
         self.selected_provider = 0
         self.model_query = ""
@@ -236,16 +240,22 @@ class Dashboard:
         elif key in ("home", "end"):
             self.scroll = 0 if key == "home" else 1_000_000
         if self.view != previous_view:
+            self.previous_view = previous_view
             self.view_started_at = time.monotonic()
+
+    def sample_traffic(self, now: float) -> None:
+        elapsed = now - self.last_sample_at
+        if elapsed < 1.0:
+            return
+        total = int(self.stats["http_requests_total"])
+        self.activity.append(max(0, total - self.last_requests) / elapsed)
+        self.activity_durations.append(elapsed)
+        self.last_requests, self.last_sample_at = total, now
 
     def render(self) -> None:
         self.status = replace(
             self.status, requests=int(self.stats["http_requests_total"]), active=int(self.stats["http_requests_active"]),
             retries=int(self.stats["upstream_retries_total"]), errors=int(self.stats["http_errors_total"]),
-            pulse="|/-\\"[int(time.monotonic() * 8) % 4] if (
-                self.stats["http_requests_active"] or self.status.phase == "Starting"
-                or any(catalog.state == CatalogState.LOADING for catalog in self.discovery.catalogs.values())
-            ) else ".",
         )
         if not self.interactive:
             if self.status.phase != self.last_plain_phase:
@@ -281,8 +291,10 @@ class Dashboard:
             rows=size.lines, view=self.view, logs=self.log.recent(summary=self.view != "log_detail") if self.log is not None else (),
             configuration=self.summary(style) if self.view == "config" else (), scroll=self.scroll,
             animations=self.animations, activity=tuple(self.activity),
+            activity_durations=tuple(self.activity_durations), sample_age=time.monotonic() - self.last_sample_at,
+            motion_time=time.monotonic() - self.motion_started_at, previous_view=self.previous_view,
             sessions=active_sessions(), model_lines=model_lines,
-            transition=1 - (1 - min(1.0, max(0.0, (time.monotonic() - self.view_started_at) / 0.35))) ** 3
+            transition=1 - (1 - min(1.0, max(0.0, (time.monotonic() - self.view_started_at) / 0.22))) ** 3
             if self.animations else 1.0,
         )
         self.scroll = frame.scroll
@@ -306,6 +318,7 @@ class Dashboard:
             try:
                 while True:
                     now = time.monotonic()
+                    self.sample_traffic(now)
                     changed = False
                     if self.interactive:
                         key = self.keys.read()
@@ -334,14 +347,13 @@ class Dashboard:
                             probe_task = asyncio.create_task(self.probe(client, server))
                         if not server.started and now - started >= 10:
                             self.status = replace(self.status, phase="Unavailable", detail="Startup has not passed its health check; see logs")
-                        total = int(self.stats["http_requests_total"])
-                        self.activity.append(max(0, total - self.last_requests))
-                        self.last_requests = total
                         next_refresh = now + (1.0 if self.ready else 0.25)
                     if now >= next_frame or changed:
                         self.render()
-                        next_frame = now + (0.1 if self.interactive and self.animations else 0.5)
-                    await asyncio.sleep(0.02)
+                        moving = self.animations
+                        interval = 1 / 30 if self.interactive and moving else 0.25
+                        next_frame = max(next_frame + interval, now + interval / 2)
+                    await asyncio.sleep(min(0.02, max(0.0, next_frame - time.monotonic())))
             finally:
                 if probe_task is not None:
                     probe_task.cancel()

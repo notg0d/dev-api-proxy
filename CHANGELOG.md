@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## 1.14.0 - 2026-12-11
+
+### Added
+
+- Provider model discovery with refresh and search in the Models view.
+- Active request details with estimated USD cost and average output tokens per second on the Dashboard and Sessions pages. TPS includes waiting and retries, distinguishes rough estimates from provider usage, and works without a configured price.
+- Provider-wide pricing overrides with `provider/*`, exact model overrides, and an `inferred price` label for estimated rates.
+- An optional process-wide request cap through `PROXY_MAX_CONCURRENT_REQUESTS`. Streaming requests hold their slot until cleanup; the default `0` leaves the cap disabled.
+
+### Improved
+
+- A compact TUI wordmark, selected tabs, smooth tab transitions, animated motion ribbon, busy indicators, and route tracks for active providers, with motion at up to 30 frames per second.
+- A 60-second traffic chart with current, duration-weighted average, and peak requests per second, measured independently of animation and health polling.
+- Terminal resizing, narrow layouts, light and dark terminal themes, `NO_COLOR`, and motion pause controls.
+- Windows launchers check the configured concurrency cap before reusing an existing listener.
+- The console test reader handles continuous animation output in chunks and enforces its existing timeout while output is arriving.
+
+### Upgrade notes
+
+Restart the selected proxy worker after updating. The TUI, both apps' health responses, and OpenAPI metadata use the shared version `1.14.0`.
+Keep `.env` and provider credentials. Custom pricing remains optional; configure account-specific rates with `PROXY_MODEL_PRICING`.
+See the [dashboard guide](docs/windows-service.md#dashboard-pages) and [release notes](docs/releases/v1.14.0.md).
+
 ## 1.13.0 - 2026-12-03
 
 ### Improved

@@ -71,15 +71,26 @@ It cancels requests that exceed this time.
 ### Dashboard pages
 
 The dashboard fills the terminal viewport and reflows when the window is resized.
-Wide windows show the ASCII banner, traffic history, and active requests together.
-Smaller windows use a compact banner and scrollable content with fixed navigation and stop controls.
-Updates redraw changed rows; motion pauses with `A` or starts disabled with `PROXY_TUI_ANIMATIONS=0`.
+The compact wordmark, selected tabs, and listener state stay above the workspace.
+Wide windows add animated route tracks for providers with active requests and a larger traffic chart.
+Smaller windows prioritize active models, estimated cost, and TPS with scrollable content and fixed stop controls.
+Motion uses elapsed time at up to 30 frames per second: a decorative header ribbon, a gliding tab indicator,
+busy-state spinners, and measured history scrolling. Updates write only changed rows.
+Press `A` to pause motion, or start with `PROXY_TUI_ANIMATIONS=0`. Data and numeric values continue updating.
+The ribbon is labelled `UI motion`; it does not report network health or request volume.
+Terminal-default backgrounds and an ANSI focus accent work in light and dark themes. `NO_COLOR` disables color.
+
+The traffic chart shows a 60-second window, with older measurements left and newer measurements right.
+Its current, mean, and peak values are requests per second. Request deltas are divided by the actual elapsed
+sampling time; `/_health` and `/_stats` are excluded. Model discovery counts as HTTP traffic.
+Empty intervals have no observation.
+The average is weighted by each measurement's duration. The vertical maximum is shown on the chart.
 
 | Key | Action |
 | --- | --- |
 | `D` | Dashboard, traffic counters, and active model requests |
 | `M` | Provider model catalogs |
-| `S` | Active requests with provider, model, estimated USD cost, elapsed time, state, attempts, retries, and response bytes |
+| `S` | Active requests with provider, model, estimated USD cost, average output TPS, elapsed time, state, attempts, retries, and response bytes |
 | `H` | Local listener health |
 | `L` | Recent logs; press again for details |
 | `C` | Provider routes and runtime settings |
@@ -99,6 +110,12 @@ Changing `.env` requires restarting the worker to load the new values.
 Sessions are in-flight API requests in the current worker, not a persistent conversation history.
 Completed, failed, and cancelled requests disappear after cleanup. Health checks and model discovery do not appear as sessions.
 
+`TPS` is output tokens divided by elapsed request seconds, including waiting and retries; it is a request
+average rather than the provider's decode speed. It includes observed output from earlier attempts.
+`rough` uses four output characters per estimated token, and `usage` uses provider-reported cumulative counts.
+Repeated cumulative updates replace the count rather than adding it again. Before output is seen, TPS says
+`waiting for output`; it is independent of whether the model has a configured price.
+
 Each active request shows an estimated USD cost on the Dashboard and Sessions pages.
 `rough` uses approximately one token per four text characters until provider usage arrives; reported usage replaces that estimate.
 `usage` uses the token counts reported by Responses, Chat Completions, Anthropic Messages, or Gemini, including reported cache and reasoning tokens.
@@ -111,12 +128,18 @@ Unknown model IDs show `price unavailable` rather than a zero cost. No billing o
 To use your provider's rates, set `PROXY_MODEL_PRICING` in `.env` as a JSON object with USD prices per one million tokens:
 
 ```dotenv
-PROXY_MODEL_PRICING={"xingchi/gpt-5":{"input":1.25,"output":10,"cache_read":0.125},"claude-sonnet-4-6":{"input":3,"output":15,"cache_read":0.3,"cache_write":3.75}}
+PROXY_MODEL_PRICING={"freegg/*":{"input":1,"output":1},"primary/gpt-6.2-astra":{"input":8,"output":40},"primary/gpt-6.2-sol":{"input":4,"output":20},"xingchi/gpt-6.1-sol":{"input":2,"output":10,"cache_read":0.1,"inferred":true}}
 ```
 
-Exact `provider/model` entries take precedence over plain model entries, which take precedence over the built-in snapshot.
+Exact `provider/model` entries take precedence over provider-wide `provider/*` entries, then plain model entries, then the built-in snapshot.
+Only a final `/*` has wildcard meaning; model names otherwise match exactly.
 Provider names are `primary`, `xingchi`, `xingchi-anthropic` for the separate `/xingchi/antigravity/` namespace, `freegg`, and `exosai`.
+AgentRouter uses `primary`. The example configures its supplied 6.2 Astra and 6.2 Sol prices separately.
 `input` and `output` are required nonnegative finite rates; optional `cache_read` and `cache_write` default to `input`.
+Optional `inferred: true` labels the rate as `inferred price` in the active-session estimate.
+The example's Xingchi 6.1 Sol rates are inferred from single-model usage: 73.25M uncached input tokens at $2, 646.59K output at $10, and 47.61M cached input at $0.10 give $157.7269, compared with the reported $157.7308.
+The $0.0039 difference is consistent with the displayed token counts being rounded; the aggregate does not uniquely prove the rates.
+AgentRouter cache discounts were not supplied, so its cache rates default to the input price. The example also uses the input price for unreported Xingchi cache writes.
 Zero is a valid configured rate. Invalid configuration shows `invalid pricing config` without logging the configuration value.
 Restart the worker after changing `.env`.
 

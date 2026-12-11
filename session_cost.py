@@ -23,6 +23,16 @@ class SessionUsage:
     google_thoughts: int = 0
     prior_cost: Decimal = Decimal(0)
     prior_uncertain: bool = False
+    prior_output_tokens: int = 0
+    prior_output_rough: bool = False
+
+    @property
+    def total_output_tokens(self) -> int:
+        return self.prior_output_tokens + (self.output_tokens or 0) + (self.output_characters + 3) // 4
+
+    @property
+    def output_rough(self) -> bool:
+        return self.prior_output_rough or self.output_tokens is None or self.output_characters > 0
 
     def request(self, payload: dict) -> None:
         pending = [payload[key] for key in ("input", "instructions", "messages", "system", "contents", "tools") if key in payload]
@@ -41,6 +51,8 @@ class SessionUsage:
         self.input_characters = characters
 
     def next_attempt(self, provider: str, model: str) -> None:
+        self.prior_output_tokens = self.total_output_tokens
+        self.prior_output_rough = self.output_rough
         if self.input_tokens is not None or self.output_tokens is not None:
             cost, basis = self.estimate(provider, model)
             if cost is not None:
