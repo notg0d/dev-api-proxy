@@ -240,8 +240,8 @@ def build_dashboard(
         gap = inner - len(title) - len(suffix)
         middle = " " * gap
         if gap >= 30:
-            ribbon = _motion_ribbon(min(36, gap - 14), motion_time if animations else 0.0, terminal.unicode)
-            middle = f"  {muted}UI motion {accent}{ribbon}{reset}" + " " * (gap - 12 - len(ribbon))
+            ribbon = _motion_ribbon(min(36, gap - 4), motion_time if animations else 0.0, terminal.unicode)
+            middle = f"  {accent}{ribbon}{reset}" + " " * (gap - 2 - len(ribbon))
         output.append(row(bold + title + reset + middle + muted + suffix))
     else:
         output.extend(row(part, bold) for part in wrap(f"{title} | {title_mode}"))

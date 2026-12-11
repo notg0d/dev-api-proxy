@@ -7,7 +7,7 @@ AgentRouter is the default primary upstream. You can configure another compatibl
 
 [Quick start](#installation) · [Client setup](docs/clients.md) · [Provider URLs](#api-routes) · [Diagnostics](#diagnostics) · [Configuration](docs/configuration.md)
 
-**Release notes for this checkout:** [v1.14.0](docs/releases/v1.14.0.md) · [Published releases](https://github.com/notg0d/dev-api-proxy/releases)
+**Release notes for this checkout:** [v1.14.1](docs/releases/v1.14.1.md) · [Published releases](https://github.com/notg0d/dev-api-proxy/releases)
 
 ## Installation
 
@@ -345,4 +345,4 @@ Wait for active requests to finish before stopping the proxy.
 Update a clean checkout, preserve `.env`, then restart the selected proxy mode.
 Restart ChatGPT desktop after changing its provider or catalog configuration.
 OpenCode watches configuration files; a config change alone does not require a service restart.
-See [v1.14.0 upgrade notes](docs/releases/v1.14.0.md#upgrade).
+See [v1.14.1 upgrade notes](docs/releases/v1.14.1.md#upgrade).

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.14.1 - 2026-12-11
+
+### Improved
+
+- Removed the `UI motion` caption from the dashboard header while retaining the animated ribbon and motion controls.
+
+### Upgrade notes
+
+Restart the selected proxy worker after updating to load the header change and shared version `1.14.1`.
+See the [release notes](docs/releases/v1.14.1.md).
+
 ## 1.14.0 - 2026-12-11
 
 ### Added

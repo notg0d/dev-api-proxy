@@ -77,7 +77,7 @@ Smaller windows prioritize active models, estimated cost, and TPS with scrollabl
 Motion uses elapsed time at up to 30 frames per second: a decorative header ribbon, a gliding tab indicator,
 busy-state spinners, and measured history scrolling. Updates write only changed rows.
 Press `A` to pause motion, or start with `PROXY_TUI_ANIMATIONS=0`. Data and numeric values continue updating.
-The ribbon is labelled `UI motion`; it does not report network health or request volume.
+The decorative header ribbon does not report network health or request volume.
 Terminal-default backgrounds and an ANSI focus accent work in light and dark themes. `NO_COLOR` disables color.
 
 The traffic chart shows a 60-second window, with older measurements left and newer measurements right.
