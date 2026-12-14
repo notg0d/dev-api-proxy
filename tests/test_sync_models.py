@@ -46,6 +46,26 @@ def opencode(name, path, package, models=None):
 
 
 class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_desktop_catalog_has_a_longer_read_and_total_timeout(self):
+        read_timeouts = {}
+
+        def handler(request):
+            path = request.url.path
+            read_timeouts[path] = request.extensions["timeout"]["read"]
+            if path == "/_health":
+                return httpx.Response(200, json={**HEALTH, "proxy_auth_enabled": False})
+            if path == sync.ROUTES["codex"]:
+                return httpx.Response(200, json={"models": [TEMPLATE]})
+            return httpx.Response(200, json={"data": []})
+
+        with patch.object(asyncio, "wait_for", wraps=asyncio.wait_for) as deadlines, redirect_stdout(io.StringIO()):
+            result = await sync.discover(ORIGIN, transport=httpx.MockTransport(handler))
+        self.assertEqual(result, {"codex": {GPT: TEMPLATE}})
+        self.assertEqual(read_timeouts.pop(sync.ROUTES["codex"]), 90)
+        self.assertEqual(read_timeouts.pop("/_health"), 5)
+        self.assertEqual(set(read_timeouts.values()), {25})
+        self.assertCountEqual([call.args[1] for call in deadlines.await_args_list], [5, 90, *read_timeouts.values()])
+
     async def test_catalog_failures_are_isolated_and_do_not_leak_credentials(self):
         paths = []
 
@@ -281,13 +301,22 @@ class FileTests(unittest.TestCase):
         raw = (f"model_provider='local'\nmodel_catalog_json='{picker.as_posix()}'\n[model_providers.local]\n"
                f"base_url='{ORIGIN}/xingchi/v1'\nwire_api='responses'\nhttp_headers={{'X-Proxy-Model-Routing'='1'}}\n").encode()
         config.write_bytes(raw)
+        catalogs = sources()
+        del catalogs["codex"]
+        self.assertEqual(sync.sync(self.home, catalogs, apply=True), 0)
+        self.assertIn("ChatGPT Desktop / Codex  skipped (Codex model definitions unavailable or empty)", self.output.getvalue())
+        self.assertEqual(picker.read_bytes(), b'{"models":[]}')
         with patch.object(sync, "_check_picker", side_effect=subprocess.CalledProcessError(1, "codex")):
             self.assertEqual(sync.sync(self.home, sources(), apply=True), 1)
         self.assertEqual(picker.read_bytes(), b'{"models":[]}')
         self.assertFalse(list(codex.glob("*.bak-*")))
         with patch.object(sync, "_check_picker") as check:
             self.assertEqual(sync.sync(self.home, sources(), apply=True), 0)
+            self.assertIn("ChatGPT Desktop / Codex  updated picker.json (+1 entries)", self.output.getvalue())
+            self.assertEqual(sync.sync(self.home, sources(), apply=True), 0)
+            self.assertIn("ChatGPT Desktop / Codex  picker.json unchanged (1 listed models)", self.output.getvalue())
             check.assert_called_once()
+        self.assertEqual([p.read_bytes() for p in codex.glob("*.bak-*")], [b'{"models":[]}'])
         self.assertEqual(config.read_bytes(), raw)
         self.assertEqual(json.loads(picker.read_bytes())["models"][0]["slug"], "xingchi/" + GPT)
         config.write_bytes(raw.replace(b"127.0.0.1", b"example.org"))

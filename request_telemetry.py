@@ -61,7 +61,8 @@ def error_reason(code: object, message: object = "", status: int | None = None, 
         return "quota_or_billing"
     if name in {"session_limit_exceeded", "session_request_limit_exceeded"}:
         return "session_limit"
-    if name in {"content_filter", "content_policy_violation", "content_blocked", "content-blocked", "sensitive_words"}:
+    if name in {"content_filter", "content_policy_violation", "content_blocked", "content-blocked", "sensitive_words",
+                "content_policy", "policy_violation", "sensitive_content"}:
         return "content_policy"
     if status == 401 or name in {"authentication_error", "invalid_api_key", "unauthorized"}:
         return "authentication"

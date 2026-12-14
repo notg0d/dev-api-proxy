@@ -294,7 +294,8 @@ class SharedRecoverySafetyTests(unittest.IsolatedAsyncioTestCase):
         self.script, self.calls = [], []
         self.upstream = httpx.AsyncClient(transport=httpx.MockTransport(self.respond))
         self.settings = patch.multiple(
-            proxy, _SHARED_CLIENT=self.upstream, PROXY_AUTH_TOKEN="", RETRY_ON_5XX=True,
+            proxy, _SHARED_CLIENT=self.upstream, PROXY_AUTH_TOKEN="", PROXY_CONTENT_REWRITE_ENABLED=False,
+            RETRY_ON_5XX=True,
             RETRY_AMBIGUOUS_ERRORS=True, RATE_LIMIT_BASE_DELAY_S=0.001, RATE_LIMIT_MAX_DELAY_S=0.002,
             MAX_RATE_LIMIT_WAIT_S=1.0, MAX_TRANSIENT_RETRIES=2, RECOVERY_STAGGER_S=0,
             SSE_PRIME_CREATED_GRACE_S=0.03, SSE_PRIME_FIRST_TIMEOUT_S=0.03,

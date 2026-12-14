@@ -136,6 +136,32 @@ See the [recovery matrix](transport-reliability.md#recovery-matrix).
 Size and upload-time settings validated by `_positive_setting()` must be positive and finite.
 Other settings retain their existing parsing behavior; do not assume every numeric setting has the same validator.
 
+## Content-policy rewrite
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PROXY_CONTENT_REWRITE_ENABLED` | `0` | Opt-in retry of pre-commit content-policy rejections with rephrased user text |
+| `PROXY_MAX_REWRITE_ATTEMPTS` | `2` | Maximum rewritten retries per request; `0` disables rewriting |
+| `OPENROUTER_API_KEY` or `OPENROUTER_KEY` | Empty | Enables the OpenRouter rewrite engine; without a key the local deterministic rewrite is used |
+| `OPENROUTER_REWRITE_MODEL` | `nvidia/nemotron-3.5-super-vl:free` | Primary rewrite model |
+| `OPENROUTER_REWRITE_FALLBACK_MODEL` | Empty | Optional second rewrite model, tried when the primary returns a non-`200` response |
+| `OPENROUTER_REWRITE_TIMEOUT_S` | `15` | Per-call rewrite timeout in seconds |
+| `OPENROUTER_REWRITE_MAX_TIME_S` | `60` | Overall rewrite budget per rejection in seconds |
+
+This applies only to the primary Responses path and to Chat requests translated onto it.
+Native Xingchi, FreeGG, and ExosAI relays are not rewritten, and a rejection after partial
+streamed output is never replayed.
+Attempt `0` rephrases only the last user message; later attempts widen to all user messages
+and increase abstraction. System, developer, assistant, and tool-output items are left
+unchanged, and non-text parts such as images are preserved.
+With an OpenRouter key configured, the rejected user text is sent to OpenRouter for the
+rephrase; the local engine sends nothing upstream just to rewrite. Neither engine can
+guarantee that a provider accepts the result: the deterministic local rewrite changes
+directive phrasing and framing but cannot remove an unknown flagged term, so the LLM
+engine's abstraction escalation is the stronger path. When attempts are exhausted, the
+explained `400` content-policy response is returned. See
+[content policy](transport-reliability.md#content-policy).
+
 ## Logs and automatic updates
 
 | Variable | Default | Purpose |

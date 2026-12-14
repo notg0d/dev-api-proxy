@@ -208,6 +208,15 @@ After commitment, the error continues through the stream without replay.
 Content-rejection diagnostics use counts rather than prompts or image URLs.
 The proxy does not include raw provider error messages in request outcome records.
 
+With `PROXY_CONTENT_REWRITE_ENABLED` set, a primary-path pre-commit policy rejection is
+instead retried with rephrased user text, up to `PROXY_MAX_REWRITE_ATTEMPTS` times:
+OpenRouter when a key is configured, otherwise the deterministic local rewrite.
+The first attempt rephrases only the last user message; later attempts widen to all
+user messages and escalate abstraction without stacking framing prefixes.
+Native provider relays and already-committed streams are never rewritten or replayed,
+and acceptance of a rewritten prompt is never guaranteed.
+See [content-policy rewrite](configuration.md#content-policy-rewrite).
+
 ### Upload limits and maintenance
 
 Local `413` comes from a configured request-size check.

@@ -12,6 +12,8 @@ Do not use real provider keys or paid model requests for automated tests.
 | `chat_proxy.py` | Primary Chat conversion and combined-mode app |
 | `request_guard.py` | Route/method allowlist, local authentication, and bounded uploads |
 | `request_telemetry.py` | Provider request IDs, outcomes, and safe log fields |
+| `prompt_rewrite.py` | Deterministic local rewrite for primary content-policy recoveries |
+| `openrouter_rewrite.py` | Optional OpenRouter rewrite engine for content-policy recoveries |
 | `provider_routing.py` | Provider-qualified model dispatch and cross-provider credential isolation |
 | `xingchi_proxy.py` | Native relay implementation, provider Chat conversion, and optional Xingchi filtering |
 | `xingchi_context.py` | Xingchi history compaction with local excerpts or cached model summaries |

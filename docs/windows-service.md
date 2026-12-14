@@ -33,7 +33,7 @@ This example uses combined mode, the limits from `.env.example`, and a Xingchi f
 ```text
   dev-api-proxy | combined
   ------------------------------------------------------------------------
-    Version      1.15.0
+    Version      1.16.0
     Listen       http://127.0.0.1:8789 (loopback only)
     Primary API  Responses + Chat Completions
     Transport    HTTP + SSE (no WebSockets)

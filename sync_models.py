@@ -30,6 +30,8 @@ from provider_routing import PROVIDER_LABELS, is_retired_model_alias, split_mode
 ORIGIN = "http://127.0.0.1:8789"
 ROUTES = {key: path for key, _, path, _ in ModelDiscovery.PROVIDER_SPECS}
 ROUTES["codex"] = "/xingchi/backend-api/codex/models"
+PICKER_CLIENT = "ChatGPT Desktop / Codex"
+PICKER_TIMEOUT_S = 90
 ANTIGRAVITY = "xingchi/antigravity/"
 LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]*(?:/[a-zA-Z0-9][a-zA-Z0-9_.+-]*)?(?::[a-zA-Z0-9._-]+)?")
@@ -84,10 +86,10 @@ async def discover(origin: str, *, transport=None) -> Catalogs:
     if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", origin):
         raise ValueError("Expected a loopback origin")
     async with httpx.AsyncClient(base_url=origin, transport=transport, trust_env=False,
-                                 follow_redirects=False, timeout=httpx.Timeout(45, connect=3)) as client:
-        async def read(path: str, headers: dict) -> dict:
+                                 follow_redirects=False) as client:
+        async def read(path: str, headers: dict, timeout: float) -> dict:
             buf = bytearray()
-            async with client.stream("GET", path, headers=headers) as response:
+            async with client.stream("GET", path, headers=headers, timeout=httpx.Timeout(timeout, connect=3)) as response:
                 response.raise_for_status()
                 async for chunk in response.aiter_bytes():
                     if len(buf) + len(chunk) > ModelDiscovery.MAX_RESPONSE_BYTES:
@@ -95,7 +97,7 @@ async def discover(origin: str, *, transport=None) -> Catalogs:
                     buf.extend(chunk)
             return client_json.loads(bytes(buf))
 
-        health = await asyncio.wait_for(read("/_health", {}), 5)
+        health = await asyncio.wait_for(read("/_health", {}, 5), 5)
         if health.get("status") != "ok" or health.get("proxy") != "dev-api-proxy":
             raise ValueError("Unexpected listener")
         headers = {"Accept": "application/json"}
@@ -107,7 +109,10 @@ async def discover(origin: str, *, transport=None) -> Catalogs:
 
         async def fetch(key: str, path: str) -> Catalog:
             try:
-                rows = catalog(key, await asyncio.wait_for(read(path, headers), 50 if key == "codex" else 25))
+                # Full desktop definitions can take longer than the ID lists. Keep
+                # the HTTP read timeout aligned with the overall request deadline.
+                timeout = PICKER_TIMEOUT_S if key == "codex" else 25
+                rows = catalog(key, await asyncio.wait_for(read(path, headers, timeout), timeout))
                 print(f"{key}  {len(rows)} eligible entries" if rows else f"{key}  skipped empty catalog")
                 return rows
             except (ValueError, RecursionError, httpx.HTTPError, asyncio.TimeoutError) as exc:
@@ -367,10 +372,7 @@ def update_picker(config: dict, sources: Catalogs) -> int:
 def _picker_path(home: Path, origin: str) -> Path | None:
     directory = home / ".codex"
     config = directory / "config.toml"
-    if not config.is_file():
-        return None
-    if tomllib is None:
-        print("Codex  skipped (requires Python 3.11+)")
+    if tomllib is None or not config.is_file():
         return None
     settings = tomllib.loads(config.read_text(encoding="utf-8-sig"))
     active = settings.get("model_provider")
@@ -460,21 +462,31 @@ def sync(home: Path, sources: Catalogs, *, origin: str = ORIGIN, apply: bool = F
     clients = [("OpenCode", home / ".config/opencode/opencode.jsonc"),
                ("OpenCode", home / ".config/opencode/opencode.json"),
                ("OMO", home / ".omo/agent/models.json"), ("Claude Code", home / ".claude/settings.json"),
-               ("Codex", None)]
+               (PICKER_CLIENT, None)]
     failures = changed = 0
     for client, path in clients:
         try:
-            if client == "Codex":
-                path = _picker_path(home, origin) if sources.get("codex") else None
+            picker = client == PICKER_CLIENT
+            if picker:
+                if not sources.get("codex"):
+                    print(f"{client}  skipped (Codex model definitions unavailable or empty)")
+                    continue
+                path = _picker_path(home, origin)
             if path is None or not path.is_file():
+                if picker:
+                    reason = "requires Python 3.11+" if tomllib is None else "no matching local model catalog configured"
+                    print(f"{client}  skipped ({reason})")
                 continue
             if path.is_symlink():
                 raise ValueError("Symlinked configuration")
             raw = path.read_bytes()
             jsonc = client == "OpenCode"
             config = client_json.loads(raw, jsonc=jsonc)
-            if client == "Codex":
+            summary = ""
+            if picker:
                 count = update_picker(config, sources)
+                listed = sum(model.get("visibility") == "list" for model in config["models"])
+                summary = f" ({listed} listed models)"
             elif client == "Claude Code":
                 count = update_claude(config, sources.get("xingchi-anthropic", {}), origin)
             else:
@@ -483,12 +495,12 @@ def sync(home: Path, sources: Catalogs, *, origin: str = ORIGIN, apply: bool = F
                 count = update_agents(config, sources, omo=client == "OMO", origin=origin, repair=repair)
             updated = client_json.render(raw, config, jsonc=jsonc)
             if raw == updated:
-                print(f"{client}  {path.name} unchanged")
+                print(f"{client}  {path.name} unchanged{summary}")
                 continue
-            change = Change(path, raw, updated, count, client == "Codex")
+            change = Change(path, raw, updated, count, picker)
             change.save(apply)
             changed += 1
-            print(f"{client}  {'updated' if apply else 'would update'} {path.name} (+{count} entries)")
+            print(f"{client}  {'updated' if apply else 'would update'} {path.name} (+{count} entries){summary}")
         except (ValueError, TypeError, RecursionError, OSError, subprocess.SubprocessError) as exc:
             failures += 1
             print(f"{client}  skipped invalid or inaccessible configuration ({type(exc).__name__})")

@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## 1.16.0 - 2026-12-14
+
+### Added
+
+- Opt-in content-policy rewrite on the primary Responses path and translated primary Chat. With `PROXY_CONTENT_REWRITE_ENABLED=1`, a pre-commit policy rejection is retried with rephrased user text up to `PROXY_MAX_REWRITE_ATTEMPTS` times.
+- OpenRouter (`nvidia/nemotron-3.5-super-vl:free` by default) is the primary rewrite engine when `OPENROUTER_API_KEY` is set, with an optional fallback model. Without a key, the deterministic local rewrite in `prompt_rewrite.py` is used.
+- Rewrite attempts escalate: the first attempt rephrases only the last user message, later attempts widen to all user messages and increase abstraction.
+- `/_health` reports `content_rewrite_enabled`, `content_rewrite_max_attempts`, and `content_rewrite_openrouter_configured`; `/_stats` counts `content_rewrites_applied` and `content_rewrite_successes`.
+
+### Improved
+
+- Policy detection covers `content_policy`, `policy_violation`, and `sensitive_content` codes plus flagged/prohibited/unsafe-content messages, in classification and request telemetry.
+- Rewrites preserve message structure: system, developer, assistant, and tool items stay unchanged, and images and other non-text parts survive.
+- Model synchronization gives the full ChatGPT Desktop/Codex catalog a 90-second read timeout, reports skipped pickers with a reason, and prints the listed-model count for the picker catalog.
+
+### Fixed
+
+- Long prompts are no longer truncated by the rewrite engine's fixed 512-token reply cap, and refused or truncated rewrite replies are rejected instead of being forwarded as the new prompt.
+- The desktop picker no longer fails silently when its catalog is unavailable, empty, or requires Python 3.11+.
+
+### Upgrade notes
+
+Keep `.env` and restart the proxy worker. The rewrite stays disabled until `PROXY_CONTENT_REWRITE_ENABLED=1` is set; native provider relays are not rewritten. Check that `/_health` reports version `1.16.0`.
+See the [release notes](docs/releases/v1.16.0.md#upgrade) and [content-policy rewrite](docs/configuration.md#content-policy-rewrite).
+
 ## 1.15.0 - 2026-12-14
 
 ### Added

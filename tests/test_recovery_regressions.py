@@ -96,7 +96,8 @@ class RecoveryRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.upstream = httpx.AsyncClient(transport=httpx.MockTransport(self.respond))
         proxy._SHARED_CLIENT = self.upstream
         self.settings = patch.multiple(
-            proxy, RATE_LIMIT_BASE_DELAY_S=0.01, RATE_LIMIT_MAX_DELAY_S=0.02,
+            proxy, PROXY_CONTENT_REWRITE_ENABLED=False,
+            RATE_LIMIT_BASE_DELAY_S=0.01, RATE_LIMIT_MAX_DELAY_S=0.02,
             MAX_RATE_LIMIT_WAIT_S=2.0, MAX_TRANSPORT_RECOVERY_WAIT_S=2.0, MAX_TRANSIENT_RETRIES=2,
             RECOVERY_STAGGER_S=0.005, RETRY_DELAY_MS=1,
             SSE_PRIME_CREATED_GRACE_S=0.05, SSE_PRIME_FIRST_TIMEOUT_S=0.1,

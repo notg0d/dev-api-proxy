@@ -39,6 +39,8 @@ from request_guard import ProxyRequestGuard
 from provider_routing import ProviderModelRouter, PROVIDER_LABELS, XINGCHI_ANTHROPIC_KEY_ENV
 from startup_status import TerminalStyle, build_summary, terminal_style
 from version import VERSION
+import prompt_rewrite
+import openrouter_rewrite
 
 # ----------------------------------------------------------------------------
 # Logging Setup
@@ -315,6 +317,14 @@ MAX_BODY_BYTES = _positive_setting("PROXY_MAX_BODY_BYTES", "20971520", integer=T
 PROXY_MAX_CONCURRENT_REQUESTS = int(os.environ.get("PROXY_MAX_CONCURRENT_REQUESTS", "0"))
 if PROXY_MAX_CONCURRENT_REQUESTS < 0:
     raise ValueError("PROXY_MAX_CONCURRENT_REQUESTS must be zero or a positive integer")
+PROXY_CONTENT_REWRITE_ENABLED = os.environ.get("PROXY_CONTENT_REWRITE_ENABLED", "0").lower() not in ("0", "false", "no", "off")
+try:
+    PROXY_MAX_REWRITE_ATTEMPTS = int(os.environ.get(
+        "PROXY_MAX_REWRITE_ATTEMPTS", str(prompt_rewrite.DEFAULT_MAX_REWRITE_ATTEMPTS)))
+except ValueError as exc:
+    raise ValueError("PROXY_MAX_REWRITE_ATTEMPTS must be a non-negative integer") from exc
+if PROXY_MAX_REWRITE_ATTEMPTS < 0:
+    raise ValueError("PROXY_MAX_REWRITE_ATTEMPTS must be zero or a positive integer")
 BODY_UPLOAD_TIMEOUT_S = _positive_setting("PROXY_BODY_UPLOAD_TIMEOUT_S", "60")
 MAX_SSE_FRAME_BYTES = _positive_setting("PROXY_MAX_SSE_FRAME_BYTES", "8388608", integer=True)
 MAX_SSE_PRIME_BYTES = _positive_setting("PROXY_MAX_SSE_PRIME_BYTES", "8388608", integer=True)
@@ -421,6 +431,7 @@ SSE_COMMIT_EVENTS = frozenset({
 })
 CONTENT_POLICY_ERROR_CODES = frozenset({
     "content_filter", "content_policy_violation", "content_blocked", "content-blocked", "sensitive_words",
+    "content_policy", "policy_violation", "sensitive_content",
 })
 PERMANENT_ERROR_CODES = CONTENT_POLICY_ERROR_CODES | frozenset({
     "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached", "budget_exceeded",
@@ -433,7 +444,11 @@ ACCOUNT_ERROR_RE = re.compile(
     r"(?:daily|monthly) quota.*exceeded|no available channel|无可用渠道",
     re.IGNORECASE,
 )
-POLICY_ERROR_RE = re.compile(r"sensitive_words|content[-_]blocked|content policy|content filter", re.IGNORECASE)
+POLICY_ERROR_RE = re.compile(
+    r"sensitive[_\s-]*(?:words|content)|content[_\s-]*(?:blocked|policy|filter|"
+    r"(?:was\s+)?flagged|violation)|prohibited[_\s-]*content|unsafe[_\s-]*content",
+    re.IGNORECASE,
+)
 
 # ----------------------------------------------------------------------------
 # Image Capping Configuration & Utilities
@@ -522,6 +537,8 @@ STATS = {
     "stream_precommit_retries": 0,
     "rate_limit_wait_seconds_total": 0.0,
     "images_pruned_total": 0,
+    "content_rewrites_applied": 0,
+    "content_rewrite_successes": 0,
     "requests_rejected_total": 0,
     "permanent_errors_total": 0,
     "start_time": time.time(),
@@ -1197,6 +1214,9 @@ async def health():
         "transport_recovery_wait_seconds": MAX_TRANSPORT_RECOVERY_WAIT_S,
         "dns_fallback_active": True,
         "max_images_per_request": MAX_IMAGES_PER_REQUEST,
+        "content_rewrite_enabled": PROXY_CONTENT_REWRITE_ENABLED,
+        "content_rewrite_max_attempts": PROXY_MAX_REWRITE_ATTEMPTS,
+        "content_rewrite_openrouter_configured": bool(os.environ.get("OPENROUTER_API_KEY") or os.environ.get("OPENROUTER_KEY")),
         "xingchi_session_filter_mode": xingchi_proxy.XINGCHI_SESSION_FILTER_MODE,
         "xingchi_context_compaction": xingchi_proxy.XINGCHI_SESSION_FILTER_MODE == 2,
         "xingchi_context_strategy": (xingchi_proxy.xingchi_context.COMPACTION_STRATEGY
@@ -1750,6 +1770,7 @@ def _upstream_request_id(error: dict, message: str, headers: Mapping[str, str]) 
 def _content_policy_error_response(
     status_code: int, code: str, message: str, error: dict,
     headers: Mapping[str, str], payload: dict, request_bytes: int,
+    *, rewrite_attempts: int = 0,
 ) -> JSONResponse:
     """Explain a rejection without replaying, rewriting, or logging the input."""
     telemetry.note_problem("upstream", "content_policy", code or "content-blocked")
@@ -1758,9 +1779,15 @@ def _content_policy_error_response(
     body_error.setdefault("code", code or "content-blocked")
     body_error.setdefault("type", "invalid_request_error")
     body_error["upstream_message"] = redact_sensitive(message)
+    rewrite_note = (
+        f" The proxy already retried {rewrite_attempts} rewritten version(s) and the upstream "
+        "rejected those too."
+        if PROXY_CONTENT_REWRITE_ENABLED and rewrite_attempts > 0 else ""
+    )
     body_error["message"] = (
-        "The upstream server rejected this request because of its content. This rejection is not retried. "
-        "It is not a connection failure and does not by itself mean your OpenCode session is broken. "
+        "The upstream server rejected this request because of its content. This rejection is not retried further."
+        + rewrite_note
+        + " It is not a connection failure and does not by itself mean your OpenCode session is broken. "
         "Review the request or contact AgentRouter. Upstream message: " + redact_sensitive(message)
     )
     body_error["retryable"] = False
@@ -1879,6 +1906,7 @@ async def recover_responses_request(
     transient_retries = 0
     request_attempts = 0
     mismatch_attempts = 0
+    content_rewrite_attempts = 0
     max_mismatch_retries = 3
     last_failure_response: Optional[Response] = None
     history_error: Optional[Response] = None
@@ -1964,6 +1992,60 @@ async def recover_responses_request(
         ok = await _sleep_unless_disconnected(wait_s, request)
         return ok, suggested_ra
 
+    async def try_content_rewrite(
+        status_code: int, code: str, message: str, err_obj: dict,
+        headers: Mapping[str, str], req_bytes: int,
+    ) -> Optional[Response]:
+        """Return an error response, or None when a rewrite was applied and
+        the recovery loop should retry with the rewritten payload.
+
+        OpenRouter nemotron-3.5-super-vl (free) is the primary rewrite engine;
+        the deterministic local rewrite in prompt_rewrite.py is the fallback
+        when the OpenRouter key is missing or the call fails. Attempt numbers
+        escalate scope and abstraction: attempt 0 targets the last user
+        message, later attempts widen to all user messages.
+        """
+        nonlocal content_rewrite_attempts, active_payload
+        if await _client_disconnected(request):
+            return Response(status_code=499)
+        if not PROXY_CONTENT_REWRITE_ENABLED:
+            return _content_policy_error_response(
+                status_code, code, message, err_obj, headers, active_payload, req_bytes,
+            )
+        if content_rewrite_attempts >= PROXY_MAX_REWRITE_ATTEMPTS:
+            return _content_policy_error_response(
+                status_code, code, message, err_obj, headers, active_payload, req_bytes,
+                rewrite_attempts=content_rewrite_attempts,
+            )
+
+        rewritten: Optional[dict] = None
+        changed = False
+        used_llm = False
+        if os.environ.get("OPENROUTER_API_KEY") or os.environ.get("OPENROUTER_KEY"):
+            rewritten, changed, used_llm = await openrouter_rewrite.llm_rewrite_payload(
+                active_payload, content_rewrite_attempts,
+            )
+        if not changed:
+            rewritten, changed = prompt_rewrite.rewrite_payload(active_payload, content_rewrite_attempts)
+            used_llm = False
+        if await _client_disconnected(request):
+            return Response(status_code=499)
+        if not changed or rewritten is None:
+            return _content_policy_error_response(
+                status_code, code, message, err_obj, headers, active_payload, req_bytes,
+                rewrite_attempts=content_rewrite_attempts,
+            )
+
+        content_rewrite_attempts += 1
+        STATS["content_rewrites_applied"] += 1
+        engine = "openrouter-nemotron" if used_llm else "local-deterministic"
+        logger.warning(
+            "[Content Rewrite] Attempt %d/%d (%s) rephrased rejected input (code=%s) and retries upstream",
+            content_rewrite_attempts, PROXY_MAX_REWRITE_ATTEMPTS, engine, (code or "unknown")[:64],
+        )
+        active_payload = rewritten
+        return None
+
     while True:
         if transport_recovery_deadline is not None and time.monotonic() >= transport_recovery_deadline:
             if await _client_disconnected(request):
@@ -2023,17 +2105,22 @@ async def recover_responses_request(
                 prime = await _prime_responses_sse(resp, request)
                 if prime.status == "commit":
                     _clear_rate_limit_cooldown()
-                    if fallback_active or transient_retries > 0 or mismatch_attempts > 0:
+                    if fallback_active or transient_retries > 0 or mismatch_attempts > 0 or content_rewrite_attempts > 0:
                         STATS["successful_recoveries"] += 1
+                        if content_rewrite_attempts > 0:
+                            STATS["content_rewrite_successes"] += 1
                     return RecoveredResponses(response=resp, prime=prime)
 
                 if prime.status == "client_disconnected":
                     return Response(status_code=499)
                 if prime.status == "content_blocked":
-                    return _content_policy_error_response(
+                    rewrite_result = await try_content_rewrite(
                         200, prime.error_code, prime.error_message, prime.error_payload or {},
-                        resp_headers, active_payload, len(req_content),
+                        resp_headers, len(req_content),
                     )
+                    if rewrite_result is not None:
+                        return rewrite_result
+                    continue
                 if prime.status == "fatal_error":
                     telemetry.note_problem("upstream", prime.error_code or "stream_error", prime.error_code, "sse_precommit")
                     return JSONResponse(status_code=502, content={"error": {
@@ -2122,16 +2209,22 @@ async def recover_responses_request(
                         return JSONResponse(status_code=502, content={"error": err_obj}, headers=resp_headers)
 
                     # Do not count a failed JSON response as a successful recovery.
-                    STATS["permanent_errors_total"] += 1
                     if _is_content_policy_error(code, msg):
-                        return _content_policy_error_response(
-                            200, code, msg, err_obj, resp_headers, active_payload, len(req_content),
+                        rewrite_result = await try_content_rewrite(
+                            200, code, msg, err_obj, resp_headers, len(req_content),
                         )
+                        if rewrite_result is not None:
+                            STATS["permanent_errors_total"] += 1
+                            return rewrite_result
+                        continue
+                    STATS["permanent_errors_total"] += 1
                     return RecoveredResponses(response=resp, body=body)
 
                 _clear_rate_limit_cooldown()
-                if fallback_active or transient_retries > 0 or mismatch_attempts > 0:
+                if fallback_active or transient_retries > 0 or mismatch_attempts > 0 or content_rewrite_attempts > 0:
                     STATS["successful_recoveries"] += 1
+                    if content_rewrite_attempts > 0:
+                        STATS["content_rewrite_successes"] += 1
                 return RecoveredResponses(response=resp, body=body)
 
             # Non-200 HTTP status
@@ -2176,11 +2269,15 @@ async def recover_responses_request(
                     resp_headers["retry-after"] = str(suggested_ra)
                 return Response(content=err_body, status_code=resp.status_code, headers=resp_headers)
 
-            STATS["permanent_errors_total"] += 1
             if _is_content_policy_error(code, message):
-                return _content_policy_error_response(
-                    resp.status_code, code, message, err_obj, resp_headers, active_payload, len(req_content),
+                rewrite_result = await try_content_rewrite(
+                    resp.status_code, code, message, err_obj, resp_headers, len(req_content),
                 )
+                if rewrite_result is not None:
+                    STATS["permanent_errors_total"] += 1
+                    return rewrite_result
+                continue
+            STATS["permanent_errors_total"] += 1
             return Response(content=err_body, status_code=resp.status_code, headers=resp_headers)
 
         except _ClientDisconnected:

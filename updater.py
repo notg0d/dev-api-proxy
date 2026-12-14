@@ -30,6 +30,7 @@ _CORE_PYTHON_FILES = (
     "freegg_proxy.py", "exosai_proxy.py", "provider_routing.py", "startup_status.py",
     "model_catalog.py", "dashboard_models.py", "client_json.py", "sync_models.py", "model_pricing.py",
     "session_cost.py", "terminal_dashboard.py", "service.py", "updater.py",
+    "prompt_rewrite.py", "openrouter_rewrite.py",
 )
 
 
