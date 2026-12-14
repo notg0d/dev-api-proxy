@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+import gzip
 import json
 from decimal import Decimal
 import os
@@ -29,11 +30,64 @@ def event_lines(records, request_id):
 
 
 class RequestTelemetryTests(unittest.IsolatedAsyncioTestCase):
+    def test_quota_429_takes_precedence_over_misleading_content_code(self):
+        code = "content_policy_violation"
+        message = "Request quota exceeded. Try again later."
+        self.assertEqual(telemetry.error_reason(code, message, 429), "quota_or_billing")
+        self.assertEqual(telemetry.error_reason(code, message, 400), "content_policy")
+        self.assertEqual(telemetry.error_reason(code, "blocked", 429), "content_policy")
+
+    async def test_exosai_budget_errors_keep_the_specific_code_and_do_not_retry(self):
+        for status, code, reason in (
+            (402, "insufficient_credits", "quota_or_billing"),
+            (429, "spend_cap_exceeded", "quota_or_billing"),
+            (429, "token_quota_exceeded", "quota_or_billing"),
+            (429, "model_daily_quota_exceeded", "quota_or_billing"),
+            (429, "rate_limit_error", "rate_limit"),
+            (429, "ip_locked", "rate_limit"),
+        ):
+            with self.subTest(code=code):
+                error = {"error": {"code": code, "type": "rate_limit_error", "message": "private details"}}
+                respond = AsyncMock(return_value=httpx.Response(status, json=error))
+                async with self.client(respond) as client:
+                    with self.assertLogs(telemetry.logger, level="INFO") as logs:
+                        response = await client.post("/exosai/v1/chat/completions", json={"model": "fixture"})
+                respond.assert_awaited_once()
+                self.assertEqual((response.status_code, response.json()), (status, error))
+                lines = event_lines(logs.records, response.headers["x-proxy-request-id"])
+                self.assertIn(f"reason={reason} code={code}", lines[-1])
+                self.assertNotIn("private details", "\n".join(logs.output))
+
     def make_guard(self, app, stats):
         return request_guard.ProxyRequestGuard(
             app, token=lambda: "", max_body_bytes=lambda: 4096, upload_timeout_s=lambda: 1,
             stats=stats, max_concurrent_requests=lambda: 0,
         )
+
+    async def test_exosai_chat_compressed_request_keeps_ttl_and_classifies_quota_once(self):
+        body = gzip.compress(json.dumps({"model": "moonshotai/kimi-k3.1-pro", "max_completion_tokens": 25,
+                                         "prompt_cache_options": {"ttl": "1h"}, "messages": []}).encode())
+        error = b'{"error":{"code":"content_policy_violation","message":"Request quota exceeded. Try again later."}}'
+        for app in (proxy.app, chat_proxy.app):
+            calls = []
+
+            async def respond(request):
+                calls.append(json.loads(request.content))
+                trace = telemetry.current.get()
+                self.assertEqual(trace.usage.requested_write_ttl, "1h")
+                return httpx.Response(429, headers={"content-type": "application/json", "retry-after": "10"}, content=error)
+
+            async with self.client(respond, app) as client:
+                with self.assertLogs(telemetry.logger, level="INFO") as logs:
+                    response = await client.post("/exosai/v1/chat/completions", content=body,
+                                                 headers={"content-encoding": "gzip"})
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["max_tokens"], 25)
+            self.assertEqual(calls[0]["prompt_cache_options"], {"ttl": "1h"})
+            self.assertEqual((response.status_code, response.content, response.headers["retry-after"]), (429, error, "10"))
+            lines = event_lines(logs.records, response.headers["x-proxy-request-id"])
+            self.assertIn("reason=quota_or_billing", lines[-1])
+            self.assertNotIn("Request quota exceeded", "\n".join(logs.output))
 
     async def test_live_cost_uses_routed_model_usage_and_is_removed_after_stream_cancellation(self):
         opened, release = asyncio.Event(), asyncio.Event()
@@ -64,6 +118,34 @@ class RequestTelemetryTests(unittest.IsolatedAsyncioTestCase):
                 request.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await request
+        self.assertEqual(telemetry.active_sessions(), ())
+
+    async def test_image_stream_prices_reported_tokens_without_storing_image_data(self):
+        snapshots = []
+        completed = {"type": "image_generation.completed", "b64_json": "private-image",
+                     "usage": {"input_tokens": 50, "output_tokens": 1000,
+                               "input_tokens_details": {"text_tokens": 10, "image_tokens": 40}}}
+        frame = b"data: " + json.dumps(completed).encode() + b"\n\n"
+
+        class Images(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                snapshots.extend(telemetry.active_sessions())
+                yield frame
+                snapshots.extend(telemetry.active_sessions())
+
+        async def respond(request):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Images())
+
+        with patch.dict(os.environ, {"PROXY_MODEL_PRICING": ""}), self.assertLogs(telemetry.logger, level="INFO") as logs:
+            async with self.client(respond) as client:
+                response = await client.post("/xingchi/v1/images/generations", json={
+                    "model": "gpt-image-2.6-sunburst", "prompt": "private-prompt", "stream": True,
+                })
+        self.assertEqual(response.content, frame)
+        self.assertEqual(snapshots[0].cost_basis, "price unavailable")
+        self.assertEqual(snapshots[1].estimated_cost_usd, Decimal("0.03037"))
+        self.assertEqual(snapshots[1].cost_basis, "usage; list price")
+        self.assertNotIn("private-", str(snapshots) + str(logs.output))
         self.assertEqual(telemetry.active_sessions(), ())
 
     async def test_gemini_path_model_and_anthropic_alias_use_their_price_overrides(self):

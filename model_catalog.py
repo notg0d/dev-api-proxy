@@ -12,6 +12,20 @@ import tempfile
 from provider_routing import PROVIDER_LABELS, is_retired_model_alias, split_model_alias
 
 
+def provider_model(model: dict, provider: str, priority: int) -> dict:
+    """Label one unqualified Codex model for a specific native route."""
+    label = PROVIDER_LABELS[provider]
+    item = copy.deepcopy(model)
+    name = re.sub(r"\s*\((?:" + "|".join(PROVIDER_LABELS.values()) + r")\)\s*$", "", item.get("display_name") or item["slug"])
+    item["slug"] = provider + "/" + model["slug"]
+    item["display_name"] = label + " · " + name
+    item["description"] = f"{label} through the local proxy. Model access depends on the provider account."
+    if item.get("comp_hash") is not None:
+        item["comp_hash"] = provider + "/" + str(item["comp_hash"])
+    item["priority"] = priority
+    return item
+
+
 def build_provider_catalog(source: dict) -> dict:
     if not isinstance(source, dict):
         raise ValueError("Source catalog must be a JSON object")
@@ -29,17 +43,9 @@ def build_provider_catalog(source: dict) -> dict:
         if model["slug"] in seen:
             raise ValueError("Source catalog contains duplicate model slugs")
         seen.add(model["slug"])
-    for provider, label in PROVIDER_LABELS.items():
+    for provider in PROVIDER_LABELS:
         for model in models:
-            item = copy.deepcopy(model)
-            name = re.sub(r"\s*\((?:" + "|".join(PROVIDER_LABELS.values()) + r")\)\s*$", "", item.get("display_name") or item["slug"])
-            item["slug"] = provider + "/" + model["slug"]
-            item["display_name"] = label + " · " + name
-            item["description"] = f"{label} through the local proxy. Model access depends on the provider account."
-            if item.get("comp_hash") is not None:
-                item["comp_hash"] = provider + "/" + str(item["comp_hash"])
-            item["priority"] = len(output["models"])
-            output["models"].append(item)
+            output["models"].append(provider_model(model, provider, len(output["models"])))
     # Keep metadata available for existing chats without adding unlabelled
     # entries to the main picker.
     for model in models:

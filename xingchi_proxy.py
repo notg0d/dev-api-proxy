@@ -364,6 +364,36 @@ def _terminal_frame(backend, frame: bytes) -> tuple[bool, bool]:
     return False, False
 
 
+def _normalize_exosai_chat_max_tokens(body: bytes, headers: dict[str, str], *, max_body_bytes: int) -> bytes:
+    """Use one positive ExosAI Chat limit, leaving opaque native requests intact."""
+    encodings = [part.strip().lower() for part in headers.get("content-encoding", "").split(",")]
+    # Only the gzip and deflate paths enforce the limit during decompression.
+    if any(encoding not in ("", "identity", "gzip", "deflate") for encoding in encodings):
+        return body
+    try:
+        decoded = _decompress_body(body, encodings, max_body_bytes)
+        payload = json.loads(decoded)
+        if not isinstance(payload, dict):
+            return body
+
+        limit = payload.get("max_tokens")
+        if type(limit) is int and limit > 0:
+            if "max_completion_tokens" not in payload:
+                return body
+        else:
+            alternate = payload.get("max_completion_tokens")
+            payload["max_tokens"] = alternate if type(alternate) is int and alternate > 0 else 4096
+        payload.pop("max_completion_tokens", None)
+        normalized = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (ValueError, RecursionError, OSError, EOFError, zlib.error):
+        return body
+
+    # HTTPX derives Content-Length from the final bytes.
+    headers.pop("content-encoding", None)
+    headers.pop("content-length", None)
+    return normalized
+
+
 async def _relay_stream(backend, response: httpx.Response, path: str, label: str = "Xingchi"):
     """Forward bounded native frames without replaying output or inventing success."""
     frames = backend._SSEFrameBuffer()
@@ -516,6 +546,13 @@ def register_routes(app: FastAPI, backend, *, provider: str = "xingchi", upstrea
         if apply_xingchi_compat:
             headers = prepare_client_headers(headers)
         body = await request.body()
+        if provider == "exosai" and upstream_path == "/v1/chat/completions":
+            body = _normalize_exosai_chat_max_tokens(body, headers, max_body_bytes=backend.MAX_BODY_BYTES)
+            if len(body) > backend.MAX_BODY_BYTES:
+                return JSONResponse(status_code=413, content={"error": {
+                    "type": "invalid_request_error", "code": "payload_too_large",
+                    "message": "Converted request body exceeds PROXY_MAX_BODY_BYTES",
+                }})
         params = request.query_params.multi_items()
         if apply_xingchi_compat:
             headers, body, params, filter_error = prepare_session_filtered_request(

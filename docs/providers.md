@@ -226,18 +226,47 @@ Model lookup accepts IDs with provider prefixes or suffixes, such as `deepseek/d
 The allowlist excludes compaction, token counts, Gemini routes, audio, embeddings, and account administration.
 
 ExosAI Chat stays native. The proxy does not translate it to Responses or apply Xingchi filtering.
-Each ExosAI request uses one upstream attempt. HTTP errors and retry hints return to the client for review.
+For a JSON Chat request, the proxy sends one positive integer as `max_tokens`.
+It uses the first valid value in this order.
+
+1. `max_tokens`
+2. `max_completion_tokens`
+3. `4096` if neither field contains a positive integer
+
+The proxy removes `max_completion_tokens` when it rewrites the request. Strings, booleans, and fractions do not qualify.
+This prevents `max_tokens must be a positive integer.` when a client omits the field or sends an invalid limit.
+The same rule applies to bounded gzip and deflate JSON. The proxy leaves opaque native bodies unchanged.
+This conversion affects only ExosAI Chat.
+
+Each ExosAI request uses one upstream attempt. The proxy returns the provider's HTTP error body and retry hints.
+For HTTP `429` with `Request quota exceeded. Try again later.`, the request log shows `quota_or_billing`.
+This classification also applies when the provider sends `content_policy_violation` with that quota message.
+The message alone does not identify the quota or reset time. Check **Limits** in the ExosAI dashboard.
+
+| Status and provider code | Action |
+| --- | --- |
+| `429 rate_limit_error` | Follow `Retry-After` if present. Check the key's rolling one-minute and 24-hour request limits. |
+| `429 ip_locked` | Stop retries. Correct the cause of repeated failures and wait for the temporary block to expire. |
+| `429 model_daily_quota_exceeded` | Check the model's remaining tokens and UTC reset time. Reduce the input or `max_tokens` if the smaller request fits. |
+| `429 token_quota_exceeded` | Check the token budget for this key. |
+| `429 spend_cap_exceeded` | Check the key and account spending caps. |
+| `402 insufficient_credits` | Check the available balance for the selected model. |
+
+For daily model quotas, ExosAI reserves the input and maximum output together.
+The account shares this allowance across keys and protocols. Buying credits does not increase the daily allowance.
+If the catalog includes `rate_limits.daily_tokens_by_plan`, check the entry for your plan.
+
 The proxy preserves the caller's identity headers. Set `X-ExosAI-Client: opencode` only in an actual OpenCode integration.
 The service applies model access and coding-client restrictions.
 
-On November 28, 2026, the public catalog listed Chat support and marked Responses support as false for its listed models.
-The documented Responses endpoint accepted unauthenticated probes far enough to return an authentication error.
-This confirms a route exists; it does not verify model generation or Responses support for an account.
-Use Chat in OpenCode. Before selecting ExosAI in ChatGPT/Codex, verify Responses support with your account.
+Check `access.billing_mode` and `capabilities` in the authenticated `/exosai/v1/models` list.
+Use Chat in OpenCode and OMO. Verify Responses support before selecting ExosAI in ChatGPT desktop or Codex.
+The [client sync script](clients.md#sync-models-from-the-proxy) skips new Chat-only entries in the desktop picker.
 The public catalog is not a substitute for the authenticated model list.
 
-References: [API endpoints](https://docs.exosai.tech/endpoints), [authentication](https://docs.exosai.tech/authentication),
-[model directory](https://docs.exosai.tech/model-directory), and [public catalog](https://api.exosai.tech/v1/catalog).
+See [API endpoints](https://docs.exosai.tech/endpoints), [authentication](https://docs.exosai.tech/authentication),
+[model directory](https://docs.exosai.tech/model-directory), [public catalog](https://api.exosai.tech/v1/catalog),
+[rate limits](https://docs.exosai.tech/rate-limits), and [error codes](https://docs.exosai.tech/errors-and-status-codes).
 
 ## Errors and limits
 

@@ -1,8 +1,10 @@
 """ExosAI keeps native formats, credentials, stream ownership, and one attempt."""
 
+import gzip
 import json
 import os
 import unittest
+import zlib
 from unittest.mock import patch
 
 import httpx
@@ -77,11 +79,96 @@ class ExosAITests(unittest.IsolatedAsyncioTestCase):
                         sent = self.calls[-1]
                         self.assertEqual(sent.url.host, "api.exosai.tech")
                         self.assertEqual(sent.url.path, "/v1/" + suffix)
-                        self.assertEqual(sent.content, body)
+                        if suffix == "chat/completions":
+                            self.assertEqual(json.loads(sent.content), {**json.loads(body), "max_tokens": 4096})
+                        else:
+                            self.assertEqual(sent.content, body)
                         self.assertEqual(sent.url.params.get_list("tag"), ["a", "b"])
                         self.assertEqual(sent.headers["user-agent"], "actual-client")
                         self.assertEqual(sent.headers["x-exosai-client"], "opencode")
                         self.assertEqual(sent.headers["session-id"], "original-session")
+
+    async def test_chat_sends_one_positive_token_limit(self):
+        base = {"model": "test", "messages": [{"role": "user", "content": "你好"}], "stream": True}
+        cases = (
+            ({}, 4096),
+            ({"max_tokens": 11, "max_completion_tokens": 22}, 11),
+            ({"max_completion_tokens": 22}, 22),
+            ({"max_tokens": True, "max_completion_tokens": 23}, 23),
+            ({"max_tokens": 0, "max_completion_tokens": 24}, 24),
+            ({"max_tokens": -1, "max_completion_tokens": True}, 4096),
+            ({"max_tokens": "10", "max_completion_tokens": 0}, 4096),
+            ({"max_tokens": None, "max_completion_tokens": 2.5}, 4096),
+        )
+        for app in (proxy.app, chat_proxy.app):
+            async with self.client(app) as client:
+                for limits, expected in cases:
+                    with self.subTest(limits=limits):
+                        self.results.append(httpx.Response(200, json={}))
+                        result = await client.post("/exosai/v1/chat/completions", json={**base, **limits})
+                        self.assertEqual(result.status_code, 200)
+                        sent = self.calls[-1]
+                        self.assertEqual(json.loads(sent.content), {**base, "max_tokens": expected})
+                        self.assertEqual(sent.headers.get_list("content-length"), [str(len(sent.content))])
+
+    async def test_chat_decodes_bounded_compression_only_when_rewriting(self):
+        body = b'{"model":"test","max_completion_tokens":45}'
+        for app in (proxy.app, chat_proxy.app):
+            async with self.client(app) as client:
+                for encoding, encoded in (("gzip", gzip.compress(body)), ("deflate", zlib.compress(body)),
+                                          ("GZip, Deflate", zlib.compress(gzip.compress(body)))):
+                    with self.subTest(encoding=encoding):
+                        self.results.append(httpx.Response(200, json={}))
+                        result = await client.post("/exosai/chat/completions", content=encoded,
+                                                   headers={"content-encoding": encoding})
+                        self.assertEqual(result.status_code, 200)
+                        sent = self.calls[-1]
+                        self.assertEqual(json.loads(sent.content), {"model": "test", "max_tokens": 45})
+                        self.assertNotIn("content-encoding", sent.headers)
+                        self.assertEqual(sent.headers.get_list("content-length"), [str(len(sent.content))])
+
+    async def test_chat_preserves_valid_or_opaque_bytes_and_encoding(self):
+        valid = b'{ "model":"test", "max_tokens":1 }'
+        oversized = gzip.compress(b'{"input":"' + b'a' * 256 + b'"}')
+        cases = (
+            (None, valid), ("gzip", gzip.compress(valid)), ("gzip", oversized),
+            (None, b'{"model":'), (None, b'[]'), (None, b'\xff'), (None, b'{"x":"\\ud800"}'),
+            ("gzip", gzip.compress(b'{bad json')), ("gzip", gzip.compress(b'{}')[:-3]),
+            ("deflate", b'broken'), ("unknown", b'{}'), ("gzip", b'{}'),
+        )
+        with patch.object(proxy, "MAX_BODY_BYTES", 128):
+            for app in (proxy.app, chat_proxy.app):
+                async with self.client(app) as client:
+                    for encoding, body in cases:
+                        with self.subTest(encoding=encoding, body=body):
+                            self.results.append(httpx.Response(200, json={}))
+                            headers = {"content-encoding": encoding} if encoding else {}
+                            result = await client.post("/exosai/chat/completions", content=body, headers=headers)
+                            self.assertEqual(result.status_code, 200)
+                            sent = self.calls[-1]
+                            self.assertEqual(sent.content, body)
+                            self.assertEqual(sent.headers.get("content-encoding"), encoding)
+                            self.assertEqual(sent.headers.get_list("content-length"), [str(len(body))])
+
+    async def test_chat_rejects_rewrite_over_body_limit_before_sending(self):
+        with patch.object(proxy, "MAX_BODY_BYTES", 8):
+            for app in (proxy.app, chat_proxy.app):
+                async with self.client(app) as client:
+                    result = await client.post("/exosai/chat/completions", json={})
+                    self.assertEqual(result.status_code, 413)
+                    self.assertEqual(result.json()["error"]["code"], "payload_too_large")
+        self.assertFalse(self.calls)
+
+    async def test_chat_limit_conversion_is_isolated_to_exosai_chat(self):
+        body = b'{ "model":"test", "max_completion_tokens":25 }'
+        for app in (proxy.app, chat_proxy.app):
+            async with self.client(app) as client:
+                for path in ("/exosai/responses", "/exosai/messages", "/exosai/images/generations",
+                             "/xingchi/v1/messages", "/freegg/v1/responses"):
+                    self.results.append(httpx.Response(200, json={}))
+                    result = await client.post(path, content=body)
+                    self.assertEqual(result.status_code, 200, path)
+                    self.assertEqual(self.calls[-1].content, body, path)
 
     async def test_only_exosai_fallback_is_used_and_client_auth_wins(self):
         with patch.dict(os.environ, {"AGENTROUTER_API_KEY": "primary", "XINGCHI_API_KEY": "xingchi",
@@ -111,7 +198,10 @@ class ExosAITests(unittest.IsolatedAsyncioTestCase):
                         sent = self.calls[-1]
                         self.assertEqual(sent.url.host, "api.exosai.tech")
                         self.assertEqual(sent.url.path, "/v1/chat/completions" if path.endswith("completions") else "/v1/responses")
-                        self.assertEqual(json.loads(sent.content)["model"], "vendor/model:free")
+                        expected = {"model": "vendor/model:free", "input": "hi"}
+                        if path.endswith("completions"):
+                            expected["max_tokens"] = 4096
+                        self.assertEqual(json.loads(sent.content), expected)
                         self.assertEqual(sent.headers["authorization"], "Bearer exosai-only")
                         self.assertNotIn("x-api-key", sent.headers)
                         self.assertNotIn("cookie", sent.headers)
@@ -132,15 +222,23 @@ class ExosAITests(unittest.IsolatedAsyncioTestCase):
         for app in (proxy.app, chat_proxy.app):
             async with self.client(app) as client:
                 for status in (401, 402, 403, 429, 500, 502, 503, 504):
-                    body = {"error": {"code": "fixture", "request_id": "req-test", "retryable": status >= 429}}
-                    self.results.append(httpx.Response(status, json=body, headers={"retry-after": "0", "x-request-id": "req-test"}))
+                    error = {"code": "fixture", "request_id": "req-test", "retryable": status >= 429}
+                    body = json.dumps({"error": error}, indent=2).encode() + b"\n"
+                    self.results.append(httpx.Response(status, content=body, headers={
+                        "content-type": "application/json", "retry-after": "0", "x-request-id": "req-test",
+                    }))
                     before = len(self.calls)
-                    result = await client.post("/exosai/chat/completions", json={"model": "test", "messages": []})
+                    result = await client.post("/exosai/chat/completions", json={
+                        "model": "test", "messages": [], "max_completion_tokens": 31,
+                    })
                     self.assertEqual(result.status_code, status)
-                    self.assertEqual(result.json(), body)
+                    self.assertEqual(result.content, body)
                     self.assertEqual(result.headers["retry-after"], "0")
                     self.assertEqual(result.headers["x-request-id"], "req-test")
                     self.assertEqual(len(self.calls), before + 1)
+                    self.assertEqual(json.loads(self.calls[-1].content), {
+                        "model": "test", "messages": [], "max_tokens": 31,
+                    })
 
     async def test_transport_failures_use_one_attempt_and_redact_the_exosai_key(self):
         for error in (httpx.ConnectError, httpx.ReadError):

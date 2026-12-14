@@ -1,13 +1,13 @@
 # dev-api-proxy
 
-**A local API gateway for OpenCode, ChatGPT desktop, Codex, and compatible clients.**
+**A local API gateway for OpenCode, OMO, ChatGPT desktop, Codex, and Claude Code.**
 
 Use one local listener for primary Responses recovery and separate Xingchi, FreeGG, and ExosAI routes.
 AgentRouter is the default primary upstream. You can configure another compatible server.
 
 [Quick start](#installation) · [Client setup](docs/clients.md) · [Provider URLs](#api-routes) · [Diagnostics](#diagnostics) · [Configuration](docs/configuration.md)
 
-**Release notes for this checkout:** [v1.14.1](docs/releases/v1.14.1.md) · [Published releases](https://github.com/notg0d/dev-api-proxy/releases)
+**[Release notes for v1.15.0](docs/releases/v1.15.0.md)** · [Published releases](https://github.com/notg0d/dev-api-proxy/releases)
 
 ## Installation
 
@@ -68,6 +68,17 @@ This confirms the local listener. It does not test provider access.
 
 Choose a [provider URL](#api-routes) and follow the [client setup guide](docs/clients.md).
 
+### 4. Preview new models (optional)
+
+With the proxy running and the virtual environment active, preview new models for your existing local connections.
+
+```bash
+python sync_models.py --dry-run
+```
+
+Review the results before you use `--apply`. The script backs up each file before it replaces it.
+See [client compatibility and scheduling](docs/clients.md#sync-models-from-the-proxy) for the requirements and the OpenCode Automations example.
+
 ## What it does
 
 - Accepts Responses requests and, in combined mode, primary Chat Completions requests.
@@ -75,6 +86,8 @@ Choose a [provider URL](#api-routes) and follow the [client setup guide](docs/cl
 - Relays ExosAI Chat, Responses, Anthropic, discovery, and image routes in their native formats.
 - Keeps each native provider's routes, keys, formats, and retry state separate.
 - Adds provider-labelled models to the ChatGPT desktop model picker through a generated catalog.
+- [Syncs compatible models](docs/clients.md#sync-models-from-the-proxy) to existing OpenCode, OMO, Claude Code, and Codex configurations.
+- [Estimates active request costs](docs/windows-service.md#session-cost-estimates) from standard API prices or your custom rates.
 - Supports optional Xingchi session filtering, session-header rotation, and history compaction.
 - Applies local authentication, upload limits, SSE limits, and disconnect cancellation.
 - Can cap in-flight provider requests process-wide with `PROXY_MAX_CONCURRENT_REQUESTS`.
@@ -89,10 +102,10 @@ Retries can repeat accepted work and cause additional charges.
 | Guide | Contents |
 | --- | --- |
 | [Providers and API routes](docs/providers.md) | Endpoints, conversion policy, authentication, and service references |
-| [Desktop and CLI clients](docs/clients.md) | OpenCode, ChatGPT desktop, Codex, model catalogs, and key storage |
+| [Desktop and CLI clients](docs/clients.md) | Client setup, model synchronization, scheduling, and key storage |
 | [Configuration reference](docs/configuration.md) | Environment variables, defaults, limits, and precedence |
 | [Transport reliability](docs/transport-reliability.md) | Recovery budgets, retry differences, stream ownership, and diagnostics |
-| [Windows service](docs/windows-service.md) | Launcher, background mode, scheduled tasks, and updates |
+| [Windows service and dashboard](docs/windows-service.md) | Launcher, dashboard controls, cost estimates, scheduled tasks, and updates |
 | [Development and releases](docs/development.md) | Modules, validation, and release procedure |
 | [Changelog](CHANGELOG.md) | Release changes and upgrade notes |
 
@@ -158,7 +171,7 @@ See [FreeGG routes](docs/providers.md#freegg).
 ExosAI has its own `/exosai` namespace and `EXOSAI_API_KEY` fallback.
 Chat, Responses, Anthropic, image generation, and model discovery stay native.
 Requests use one upstream attempt, with errors and retry hints preserved for the client.
-Use native Chat in OpenCode. Check account and model Responses support before selecting ExosAI in ChatGPT/Codex.
+Use native Chat in OpenCode and OMO. Check for streaming Responses support before selecting ExosAI in ChatGPT desktop or Codex.
 Compaction and token-count routes are not exposed for ExosAI.
 See [ExosAI routes and compatibility](docs/providers.md#exosai).
 
@@ -169,7 +182,7 @@ See [ExosAI routes and compatibility](docs/providers.md#exosai).
 | Primary Chat in combined mode | Convert to Responses and use primary recovery |
 | Xingchi or FreeGG Chat | Convert directly to that provider's Responses endpoint |
 | Xingchi Codex-facade Chat | Convert to `/backend-api/codex/responses` |
-| ExosAI Chat | Preserve native Chat Completions |
+| ExosAI Chat | Keep native Chat Completions and normalize the [output token limit](docs/providers.md#exosai) |
 
 Converted output includes text, reasoning, and function calls.
 Conversion does not implement every OpenAI API feature.
@@ -316,6 +329,7 @@ Supply `X-Proxy-Token` for `/_stats` when local authentication is enabled.
 | Symptom | Next action |
 | --- | --- |
 | `429` with `origin=upstream` | Use the provider and reason in the log. Honor `Retry-After` if present. |
+| ExosAI `429` with `reason=quota_or_billing` | Check the [provider limits and error code](docs/providers.md#exosai) before retrying. |
 | `429` with `reason=shared_cooldown` | The proxy waited on an earlier primary limit. This is not a new upstream response. |
 | `503` with `reason=pool_busy` | Let active requests finish. This is a local connection limit, not an upstream quota. |
 | SSE with HTTP `200` and outcome `failed` or `incomplete` | Read the terminal outcome. HTTP headers alone do not show whether the stream succeeded. |
@@ -345,4 +359,4 @@ Wait for active requests to finish before stopping the proxy.
 Update a clean checkout, preserve `.env`, then restart the selected proxy mode.
 Restart ChatGPT desktop after changing its provider or catalog configuration.
 OpenCode watches configuration files; a config change alone does not require a service restart.
-See [v1.14.1 upgrade notes](docs/releases/v1.14.1.md#upgrade).
+See [v1.15.0 upgrade notes](docs/releases/v1.15.0.md#upgrade).

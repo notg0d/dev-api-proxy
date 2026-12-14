@@ -52,7 +52,12 @@ def error_reason(code: object, message: object = "", status: int | None = None, 
     """Summarize known failure classes without writing upstream message text."""
     name = code[:96].lower() if isinstance(code, str) else ""
     text = message[:2048].lower() if isinstance(message, str) else ""
-    if name in {"insufficient_quota", "quota_exceeded", "budget_exceeded", "billing_hard_limit_reached", "insufficient_balance"}:
+    # Some relays return a content-policy code for an explicit quota response.
+    if status == 429 and "request quota exceeded" in text:
+        return "quota_or_billing"
+    if name in {"insufficient_quota", "quota_exceeded", "budget_exceeded", "billing_hard_limit_reached",
+                "insufficient_balance", "insufficient_credits", "spend_cap_exceeded", "token_quota_exceeded",
+                "model_daily_quota_exceeded"}:
         return "quota_or_billing"
     if name in {"session_limit_exceeded", "session_request_limit_exceeded"}:
         return "session_limit"

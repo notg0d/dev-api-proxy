@@ -68,7 +68,7 @@ class ModelDiscovery:
     MAX_RESPONSE_BYTES: Final[int] = 2 * 1024 * 1024
     MAX_MODELS: Final[int] = 2_000
     REQUEST_TIMEOUT_S: Final[float] = 8.0
-    _PROVIDER_SPECS: Final[tuple[tuple[str, str, str, tuple[str, ...]], ...]] = (
+    PROVIDER_SPECS: Final[tuple[tuple[str, str, str, tuple[str, ...]], ...]] = (
         ("primary", "Primary", "/v1/models", ("CODEX_GATEWAY_API_KEY", "AGENTROUTER_API_KEY")),
         ("xingchi", "Xingchi", "/xingchi/v1/models", ("XINGCHI_API_KEY",)),
         ("xingchi-anthropic", "Xingchi Anthropic", "/xingchi/antigravity/v1/models",
@@ -103,7 +103,7 @@ class ModelDiscovery:
                 configured=any(os.environ.get(key, "").strip() for key in key_env),
                 key_env=key_env,
             )
-            for provider_id, name, path, key_env in self._PROVIDER_SPECS
+            for provider_id, name, path, key_env in self.PROVIDER_SPECS
         )
         self._provider_by_id = {provider.id: provider for provider in self._providers}
         self._catalogs = {

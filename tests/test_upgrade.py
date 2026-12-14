@@ -707,7 +707,8 @@ class ConfigurationAndServiceTests(unittest.TestCase):
         self.assertTrue({
             "version.py", "proxy.py", "chat_proxy.py", "xingchi_proxy.py", "xingchi_context.py", "freegg_proxy.py",
             "exosai_proxy.py", "provider_routing.py", "startup_status.py", "model_catalog.py",
-            "request_guard.py", "service.py", "updater.py",
+            "request_guard.py", "service.py", "updater.py", "sync_models.py", "client_json.py",
+            "session_cost.py", "model_pricing.py", "dashboard_models.py", "terminal_dashboard.py", "request_telemetry.py",
         }.issubset(updater._CORE_PYTHON_FILES))
 
     def test_both_applications_use_the_shared_release_version(self):

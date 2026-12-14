@@ -59,6 +59,7 @@ Restart the proxy service after changing this setting so its workers inherit the
 | --- | --- | --- |
 | `PROXY_PORT` | `8789` | Standalone Responses app port |
 | `CHAT_PROXY_PORT` | `8789` | Combined-mode port |
+| `PROXY_MODEL_PRICING` | Empty | Optional flat USD rates per million tokens. Leave empty for [standard API prices](windows-service.md#session-cost-estimates). |
 | `PROXY_MAX_BODY_BYTES` | `20971520` | Maximum uploaded body: 20 MiB |
 | `PROXY_MAX_CONCURRENT_REQUESTS` | `0` | Shared process-wide cap on admitted provider requests; `0` disables the cap |
 | `PROXY_BODY_UPLOAD_TIMEOUT_S` | `60` | Total upload deadline in seconds |
@@ -71,7 +72,8 @@ This is an example configuration, not the fallback used when the setting is abse
 The guard checks declared and chunked bodies on all permitted routes.
 Primary recovery and model-alias rewrites also check serialized-body size.
 Filtered JSON is size-checked by the Xingchi filter.
-Direct provider Chat conversion does not add an independent converted-size check when filtering is disabled.
+The proxy also checks the size of rewritten [ExosAI Chat requests](providers.md#exosai).
+Xingchi and FreeGG Chat conversion has no separate converted-size check when filtering is disabled.
 
 The body and timeout settings apply per request. `PROXY_MAX_CONCURRENT_REQUESTS`
 limits admitted provider requests across all provider namespaces in one proxy

@@ -7,7 +7,7 @@ import os
 from typing import Callable
 
 from request_guard import XINGCHI_MESSAGES_UPSTREAM_PATHS, allowed_methods, xingchi_upstream_path
-from request_telemetry import route_request
+from request_telemetry import current, route_request
 
 
 PROVIDER_LABELS = {"xingchi": "Xingchi", "freegg": "FreeGG", "exosai": "ExosAI"}
@@ -143,6 +143,9 @@ class ProviderModelRouter:
 
         if isinstance(payload, dict) and isinstance(payload.get("model"), str):
             route_request(model=payload["model"])
+            # The guard can only count plain JSON. Reuse the decoded object here.
+            if decoded is not body and (trace := current.get()) is not None:
+                trace.usage.request(payload)
             if is_retired_model_alias(payload["model"]):
                 await reject(400, "unsupported_provider", "This provider is no longer supported; choose a supported provider")
                 return

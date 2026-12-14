@@ -33,7 +33,7 @@ This example uses combined mode, the limits from `.env.example`, and a Xingchi f
 ```text
   dev-api-proxy | combined
   ------------------------------------------------------------------------
-    Version      1.11.0
+    Version      1.15.0
     Listen       http://127.0.0.1:8789 (loopback only)
     Primary API  Responses + Chat Completions
     Transport    HTTP + SSE (no WebSockets)
@@ -116,36 +116,97 @@ average rather than the provider's decode speed. It includes observed output fro
 Repeated cumulative updates replace the count rather than adding it again. Before output is seen, TPS says
 `waiting for output`; it is independent of whether the model has a configured price.
 
-Each active request shows an estimated USD cost on the Dashboard and Sessions pages.
-`rough` uses approximately one token per four text characters until provider usage arrives; reported usage replaces that estimate.
-`usage` uses the token counts reported by Responses, Chat Completions, Anthropic Messages, or Gemini, including reported cache and reasoning tokens.
-Amounts below $0.0001 are displayed as `<$0.0001`.
+### Session cost estimates
 
-Default prices are an offline [models.dev](https://models.dev/api.json) snapshot from 2026-12-11 for OpenAI, Anthropic, and Google model IDs.
-`list price` is a reference estimate; reseller rates, account discounts, service tiers, image/audio/tool fees, and cache-storage charges can differ.
-Unknown model IDs show `price unavailable` rather than a zero cost. No billing or extra token-counting request is made.
+Leave `PROXY_MODEL_PRICING` empty for standard API list prices in USD per million tokens.
+The Dashboard and Sessions pages show an estimate for each active request. Amounts below $0.0001 appear as `<$0.0001`.
+The proxy uses a local [price table](../model_pricing.py). It makes no extra billing or token-count requests.
+Model discovery updates client choices independently of this table.
 
-To use your provider's rates, set `PROXY_MODEL_PRICING` in `.env` as a JSON object with USD prices per one million tokens:
+| Text model | Input | Output | Cache read | Short write | Long write |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GPT-6.3 Astra, up to 272,000 input tokens | $8 | $40 | $0.40 | $10 | $20 |
+| GPT-6.3 Astra, over 272,000 input tokens | $16 | $60 | $0.80 | $20 | $40 |
+| GPT-6.2 Sol, up to 272,000 input tokens | $2 | $10 | $0.10 | $2.50 | $5 |
+| Claude Opus 5.5 | $4 | $20 | $0.20 | $5 | $8 |
+| Kimi K3.1 Pro Highspeed | $4 | $20 | $0.20 | $4 | $8 |
+| Amazon Ergo 1.0, global | $1 | $3 | $0.03 | $1.25 | — |
+
+For example, 100,000 uncached input tokens and 1,000 output tokens cost an estimated $0.84 on GPT-6.3 Astra.
+The `list price` estimate can differ from your bill. A free gateway model can still show its manufacturer's list price.
+Reseller discounts, service tiers, storage, audio, and tool charges can change the total.
+The dashboard shows `price unavailable` if a model, context tier, or reported cache hit has no published rate.
+For example, a gateway can still list `gpt-5.3-codex-spark` after [OpenAI retired Spark](https://developers.openai.com/codex/models/).
+The proxy does not use the GPT-5.3 Codex rate for Spark.
+
+- `rough` estimates one token per four text characters. It omits nontext input and hidden reasoning.
+- `usage` uses the provider's cumulative token counts. Repeated updates replace earlier counts for the same attempt.
+  Gemini output includes candidate and thought tokens. OpenAI and Anthropic output totals already include reasoning tokens.
+- Cache reads and writes count once. OpenAI uses 30-minute and 12-hour writes. Claude and Kimi use 5-minute and 1-hour writes.
+  Reported lifetime counts take precedence. For aggregate writes, the proxy uses a supported request lifetime or the short rate.
+  Claude can specify a lifetime for individual content blocks. Mixed lifetimes require separate write counts for a list price.
+- The estimate includes reported usage from earlier attempts. An attempt without usage leaves the estimate marked `rough`.
+
+#### Image token prices
+
+The proxy uses separate text and image rates when the provider reports the required token counts.
+These rates are in USD per million tokens.
+
+| Image model | Text input | Image input | Text output | Image output |
+| --- | ---: | ---: | ---: | ---: |
+| GPT Image 2 and the 2.5 and 2.6 Flare and Sunburst models | $5 | $8 | — | $30 |
+| Gemini 2.5 Flash Image | $0.30 | $0.30 | $2.50 | $30 |
+| Gemini 3 Pro Image | $2 | $2 | $12 | $120 |
+| Gemini 3.1 Flash Image | $0.50 | $0.50 | $3 | $60 |
+| Gemini 3.1 Flash Lite Image | $0.25 | $0.25 | $1.50 | $30 |
+
+For the [OpenAI Images API](https://developers.openai.com/api/reference/resources/images.md), the proxy reads `input_tokens_details` and the image output count.
+It does not estimate [image cache discounts](https://developers.openai.com/api/docs/guides/image-generation.md#cached-input-pricing) from a Responses tool call.
+For Gemini, the proxy uses `usageMetadata.candidatesTokensDetails` and applies the text rate to thought tokens.
+Missing or inconsistent token counts can cause `price unavailable`.
+The proxy skips inspection of nonstreaming JSON responses larger than 64 KiB.
+
+#### Price sources
+
+The table uses these published sources, reviewed in December 2026.
+
+- [OpenAI pricing](https://developers.openai.com/api/docs/pricing.md) and [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching.md).
+  The [model cards](https://developers.openai.com/api/docs/models.md) give additional rates, including [GPT-5.2 Codex](https://developers.openai.com/api/docs/models/gpt-5.2-codex.md) and [GPT-5.1 Codex Mini](https://developers.openai.com/api/docs/models/gpt-5.1-codex-mini.md).
+- [Amazon Ergo pricing](https://aws.amazon.com/products/ergo/pricing/). The proxy uses the global rate for `ergo-1.0` and the US rate for `us.amazon.ergo-1.0`.
+  Cache writes have a 30-minute lifetime.
+- [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing.md) and [prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching.md). Haiku 5.5 uses the higher tier above 100,000 input tokens.
+- [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing), [model redirects](https://ai.google.dev/gemini-api/docs/deprecations), and [caching](https://ai.google.dev/gemini-api/docs/caching).
+  Gemini 3.6 and 3.8 Flash promotional rates end on December 31, 2026.
+  From January 12, 2027, the Gemini 4 rate for reported writes is 1.25 times the input rate.
+- [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing). Peak rates apply on weekdays from 01:00 to 04:00 and 06:00 to 10:00 UTC.
+  The local holiday table excludes Chinese public holidays for 2026 and 2027. Update it for later years.
+- [Grok 4.5](https://docs.x.ai/developers/models/grok-4.5.md), [4.6](https://docs.x.ai/developers/models/grok-4.6.md), and [4.7](https://docs.x.ai/developers/models/grok-4.7.md). The higher tier starts at 200,000 input tokens.
+- [Kimi pricing](https://platform.kimi.ai/docs/pricing/chat) and [cache lifetimes](https://platform.kimi.ai/docs/guide/context-caching.md).
+- [Alibaba Cloud Model Studio](https://www.alibabacloud.com/help/en/model-studio/model-pricing) and [context caching](https://www.alibabacloud.com/help/en/model-studio/context-cache).
+  Qwen 3.8 uses International rates. For 27B, implicit reads cost 20% of the input rate and explicit reads cost 10%.
+  For 2.4T, Alibaba directs customers to the console for cache-read prices. Requests with reported hits show `price unavailable`.
+- [Tinker Serving](https://tinker-docs.thinkingmachines.ai/tinker/serverless.json) lists production rates for Inkling 2 Small and Mini.
+  The proxy excludes first-generation Inkling Small because its [sampling prices](https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/) apply to training.
+- [Z.AI](https://docs.z.ai/guides/overview/pricing.md), [MiniMax](https://platform.minimax.io/docs/guides/pricing-paygo.md), and [Mistral](https://docs.mistral.ai/llms/inference/pricing/llms.txt).
+
+### Custom prices
+
+To use a flat rate, set `PROXY_MODEL_PRICING` in `.env`. This example uses USD per million tokens.
 
 ```dotenv
-PROXY_MODEL_PRICING={"freegg/*":{"input":1,"output":1},"primary/gpt-6.2-astra":{"input":8,"output":40},"primary/gpt-6.2-sol":{"input":4,"output":20},"xingchi/gpt-6.1-sol":{"input":2,"output":10,"cache_read":0.1,"inferred":true}}
+PROXY_MODEL_PRICING={"freegg/custom-model":{"input":1,"output":3},"exosai/example:free":{"input":0,"output":0}}
 ```
 
-Exact `provider/model` entries take precedence over provider-wide `provider/*` entries, then plain model entries, then the built-in snapshot.
+The proxy checks `provider/model`, `provider/*`, the plain model ID, then the built-in rates, in that order.
 Only a final `/*` has wildcard meaning; model names otherwise match exactly.
-Provider names are `primary`, `xingchi`, `xingchi-anthropic` for the separate `/xingchi/antigravity/` namespace, `freegg`, and `exosai`.
-AgentRouter uses `primary`. The example configures its supplied 6.2 Astra and 6.2 Sol prices separately.
-`input` and `output` are required nonnegative finite rates; optional `cache_read` and `cache_write` default to `input`.
+Use `primary` for AgentRouter, `xingchi-anthropic` for `/xingchi/antigravity/`, or `xingchi`, `freegg`, and `exosai` for their respective routes.
+Set `input` and `output` to finite, nonnegative rates. Optional `cache_read` and `cache_write` default to `input`.
+Custom rates apply to all input sizes, cache lifetimes, and times of day.
 Optional `inferred: true` labels the rate as `inferred price` in the active-session estimate.
-The example's Xingchi 6.1 Sol rates are inferred from single-model usage: 73.25M uncached input tokens at $2, 646.59K output at $10, and 47.61M cached input at $0.10 give $157.7269, compared with the reported $157.7308.
-The $0.0039 difference is consistent with the displayed token counts being rounded; the aggregate does not uniquely prove the rates.
-AgentRouter cache discounts were not supplied, so its cache rates default to the input price. The example also uses the input price for unreported Xingchi cache writes.
 Zero is a valid configured rate. Invalid configuration shows `invalid pricing config` without logging the configuration value.
 Restart the worker after changing `.env`.
 
-Costs cover the active request, including reported usage from earlier attempts. Attempts without reported usage cannot be billed exactly and leave the estimate marked `rough`.
-Rough estimates omit nontext input and hidden reasoning. Provider-reported output totals already include OpenAI/Anthropic reasoning; Gemini thought tokens are added to candidate tokens.
-The snapshot's published context tiers are selected by prompt token count. Custom rates apply one flat tier.
+### Network access
 
 Python defaults to loopback. For a controlled LAN deployment:
 

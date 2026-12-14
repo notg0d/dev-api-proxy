@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 1.15.0 - 2026-12-14
+
+### Added
+
+- `sync_models.py` adds compatible models to OpenCode, OMO, Claude Code, and the shared ChatGPT desktop and Codex catalog.
+- The script previews changes by default. `--apply` backs up each changed file and replaces it atomically.
+- The [client guide](docs/clients.md#sync-models-from-the-proxy) covers compatibility, optional repairs, and six-hour updates with OpenCode Automations.
+
+### Improved
+
+- Dashboard cost estimates use standard API rates for 127 reference models and 37 aliases. Custom rates still take precedence.
+- Estimates account for context tiers, effective dates, cache lifetimes, and reported usage from earlier attempts.
+- GPT Image and Gemini image estimates use separate token rates. Missing rates or required usage details show `price unavailable`.
+
+### Fixed
+
+- ExosAI Chat now sends one positive `max_tokens` value for supported JSON requests, including gzip and deflate requests.
+- Explicit HTTP `429` quota messages now log `quota_or_billing` even when the provider returns a conflicting content policy code.
+
+### Upgrade notes
+
+Keep `.env` and restart the proxy worker. Client synchronization is optional and requires an existing local connection.
+See the [release notes](docs/releases/v1.15.0.md#upgrade).
+
 ## 1.14.1 - 2026-12-11
 
 ### Improved

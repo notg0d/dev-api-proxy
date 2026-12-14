@@ -4,6 +4,71 @@ Run the proxy before using a client. The examples use combined mode on port `878
 Choose models available to the selected provider account.
 The example model names do not establish access, prices, or token limits.
 
+## Sync models from the proxy
+
+Use `sync_models.py` to add compatible models to existing local connections.
+The script keeps saved models, agent selections, defaults, credentials, comments, and unrelated settings.
+It reports OpenCode agent selections outside the current free ExosAI catalog and leaves them in place.
+
+1. Start the proxy and configure its provider keys. The script uses `http://127.0.0.1:8789` by default.
+2. If the proxy requires local authentication, set `PROXY_AUTH_TOKEN` in the environment that runs the script.
+3. From the repository root, preview the changes. Use `--port` for a different loopback port.
+
+   ```powershell
+   .\.venv\Scripts\python.exe .\sync_models.py --dry-run
+   ```
+
+4. Review the counts and skipped catalogs. Apply the changes, then run another preview.
+
+   ```powershell
+   .\.venv\Scripts\python.exe .\sync_models.py --apply
+   .\.venv\Scripts\python.exe .\sync_models.py --dry-run
+   ```
+
+After a successful update, the second preview should report `0 file changes, 0 client errors` if the catalogs are unchanged.
+Check the per-client lines too. The script skips missing files and connections that do not match the local proxy.
+Discovery uses metadata requests through the proxy. It does not follow redirects or send upstream credentials from the script.
+An unavailable catalog does not prevent updates from other catalogs. If all catalogs fail, the script exits without changes.
+
+| Client | Files under the home directory | Selection rules |
+| --- | --- | --- |
+| OpenCode | `.config/opencode/opencode.jsonc` and `.config/opencode/opencode.json` | Match an existing provider, package, and loopback URL. Keep provider enablement and agent selections. |
+| OMO | `.omo/agent/models.json` | Match the provider, API, and loopback URL. Keep `settings.json` unchanged. |
+| Claude Code | `.claude/settings.json` | Extend `modelPicker.options` for a local Messages connection with `X-Proxy-Model-Routing: 1`. |
+| ChatGPT desktop and Codex | The JSON catalog selected by `.codex/config.toml` | Require an absolute path directly under `.codex`, a local Responses gateway, and the routing header. |
+
+In OpenCode and OMO, the script checks the provider ID, API adapter, and URL together.
+Use `Xingchi` for GPT models over Responses and `ExosAI` for native Chat Completions.
+For Xingchi Antigravity, use `Xingchi-Anthropic` with the routing header or an existing [Claude Code adapter](#claude-code-only-xingchi-keys).
+For ExosAI, it requires `access.billing_mode` set to `free` and Chat support with streaming enabled or unspecified.
+New ExosAI entries in OpenCode V2 and OMO use a positive output limit of at most 32,000 tokens.
+
+The desktop picker requires Python 3.11 or later and the `codex` CLI on `PATH`.
+The script matches Responses models to full definitions from `/xingchi/backend-api/codex/models`.
+It keeps minimum client versions and validates the staged catalog with `codex app-server --print-startup-config`.
+New entries use HTTP. ExosAI must advertise both `responses` and `responsesStreaming` for a new picker entry.
+Existing choices can remain visible after a provider withdraws support.
+Restart ChatGPT desktop after a catalog change. A successful startup check does not confirm access to a model.
+
+With `--apply`, each changed file gets a sibling `.bak-<UTC timestamp>` backup before atomic replacement.
+Protect backups like the original files. To undo a change, restore the corresponding backup after checking for later edits.
+Use `--repair` only to correct known OMO labels, the OMO ExosAI client header, and missing OpenCode output limits.
+Preview repairs with `--dry-run --repair` before using `--apply --repair`.
+
+### Schedule with OpenCode Automations
+
+Create one **shell** action in the proxy project. Use absolute paths to the virtual environment and the script.
+For a checkout at `C:\dev\dev-api-proxy`, use this command.
+
+```powershell
+C:\dev\dev-api-proxy\.venv\Scripts\python.exe C:\dev\dev-api-proxy\sync_models.py --apply
+```
+
+Set the cron expression to `0 0,6,12,18 * * *` and the time zone to `Asia/Kolkata` for six-hour updates.
+Keep the proxy available at each scheduled time. The shell action runs without a model session.
+Check the last output for skipped catalogs, changed files, and client errors.
+Pause the automation before restoring a backup if the next run would add the same models again.
+
 ## OpenCode desktop and CLI
 
 OpenCode desktop and CLI use the same global provider configuration:
@@ -90,6 +155,9 @@ Use `baseUrl: "http://127.0.0.1:8789/v1"` for the primary server.
 Use `baseUrl: "http://127.0.0.1:8789/xingchi/v1"` for Xingchi.
 A model can have the same name in both providers. The selected route determines which provider receives the request.
 See [the request log](transport-reliability.md#request-logs) to verify the actual provider and upstream host.
+
+For ExosAI, use `api: "openai-completions"` and `baseUrl: "http://127.0.0.1:8789/exosai/v1"`.
+Set a positive `maxTokens` value on each model. See [ExosAI limits and quota errors](providers.md#exosai).
 
 ## Xingchi Claude in OpenCode, OMO, and Claude Code
 
