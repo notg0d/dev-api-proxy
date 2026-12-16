@@ -61,7 +61,7 @@ class DocumentationTests(unittest.TestCase):
         config = json.loads(re.sub(r"(?m)^\s*//.*$", "", text))
         expected = {"Primary": "", "Xingchi": "/xingchi", "FreeGG": "/freegg", "FreeGG-Anthropic": "/freegg",
                     "ExosAI": "/exosai", "OpenMinds": "/openminds", "OpenMinds-Anthropic": "/openminds",
-                    "TurboRouter": "/turborouter", "TurboRouter-Anthropic": "/turborouter"}
+                    "TurboRouter": "/turborouter", "TurboRouter-Anthropic": "/turborouter", "TurboRouter-Chat": "/turborouter"}
         self.assertEqual(set(config["providers"]), expected.keys())
         for provider, prefix in expected.items():
             definition = config["providers"][provider]

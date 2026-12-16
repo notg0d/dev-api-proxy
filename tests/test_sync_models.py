@@ -281,6 +281,15 @@ class CompatibilityTests(unittest.TestCase):
         self.assertTrue(config["providers"]["TurboRouter"]["models"]["gpt-6.1-sol"]["name"].startswith("TurboRouter · "))
         self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 0)
 
+    def test_turborouter_chat_destination(self):
+        row = {"id": "deepseek-v4.1-flash", "display_name": "DeepSeek V4.1 Flash",
+               "supported_endpoint_types": ["openai"]}
+        catalogs = {"turborouter": {"deepseek-v4.1-flash": row}}
+        config = opencode("TurboRouter-Chat", "/turborouter/v1", "openai-compatible")
+        self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 1)
+        self.assertIn("deepseek-v4.1-flash", config["providers"]["TurboRouter-Chat"]["models"])
+        self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 0)
+
     def test_no_fake_codex_metadata_or_hidden_choices(self):
         invalid = [{**TEMPLATE, "visibility": "hide"}, {**TEMPLATE, "supported_in_api": False},
                    {**TEMPLATE, "model_messages": None}, {"slug": GPT}, {**TEMPLATE, "slug": "xingchi/" + GPT}]

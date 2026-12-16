@@ -40,7 +40,7 @@ An unavailable catalog does not prevent updates from other catalogs. If all cata
 In OpenCode and OMO, the script checks the provider ID, API adapter, and URL together.
 Use `Xingchi` for GPT models over Responses and `ExosAI` for native Chat Completions.
 Use `OpenMinds` for GPT models over its streaming Responses route, and `OpenMinds-Anthropic` with the `anthropic-compatible` package and base `http://127.0.0.1:8789/openminds` for Messages. OpenMinds Chat conversion is covered by the `OpenMinds` destination only when that provider uses the Responses package; a chat-package provider at `/openminds/v1` also works because conversion is local.
-Use `TurboRouter` for GPT models over Responses and `TurboRouter-Anthropic` with the `anthropic-compatible` package and base `http://127.0.0.1:8789/turborouter` for Messages.
+Use `TurboRouter` for GPT models over Responses, `TurboRouter-Anthropic` with the `anthropic-compatible` package and base `http://127.0.0.1:8789/turborouter` for Messages, and `TurboRouter-Chat` with the chat package for TurboRouter's chat-tagged models, whose catalog carries no Responses capability metadata.
 For Xingchi Antigravity, use `Xingchi-Anthropic` with the routing header or an existing [Claude Code adapter](#claude-code-only-xingchi-keys).
 For ExosAI, it requires `access.billing_mode` set to `free` and Chat support with streaming enabled or unspecified.
 New ExosAI entries in OpenCode V2 and OMO use a positive output limit of at most 32,000 tokens.

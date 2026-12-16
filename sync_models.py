@@ -272,6 +272,7 @@ _DESTINATIONS = {
     "OpenMinds-Anthropic": ("openminds", "messages", "/openminds"),
     "TurboRouter": ("turborouter", "responses", "/turborouter/v1"),
     "TurboRouter-Anthropic": ("turborouter", "messages", "/turborouter"),
+    "TurboRouter-Chat": ("turborouter", "chat", "/turborouter/v1"),
 }
 _ADAPTERS = {
     "responses": ("@opencode/ai/providers/openai-compatible/responses", "openai-responses", "@ai-sdk/openai"),
@@ -290,6 +291,10 @@ def _compatible(provider: str, api: str, row: dict) -> bool:
     if api == "responses":
         return _responses(provider, row)
     if api == "chat":
+        endpoints = row.get("supported_endpoint_types")
+        if provider == "turborouter" and isinstance(endpoints, list):
+            # New API catalogs tag chat-only models "openai" without capabilities.
+            return "openai" in endpoints and "openai-response" not in endpoints
         caps = _object(row.get("capabilities"))
         return caps.get("chat") is True and caps.get("streaming") is not False
     endpoints = row.get("supported_endpoint_types")

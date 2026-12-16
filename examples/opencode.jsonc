@@ -129,6 +129,16 @@
       "models": {
         "claude-opus-5": { "name": "TurboRouter · Claude Opus 5", "limit": { "context": 320000, "output": 32000 } }
       }
+    },
+    "TurboRouter-Chat": {
+      "name": "TurboRouter Chat (local proxy)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "env": ["TURBOROUTER_API_KEY"],
+      "settings": { "baseURL": "http://127.0.0.1:8789/turborouter/v1" },
+      "headers": { "X-Proxy-Token": "{env:PROXY_AUTH_TOKEN}" },
+      "models": {
+        "deepseek-v4.1-flash": { "name": "TurboRouter · DeepSeek V4.1 Flash" }
+      }
     }
   }
 }
