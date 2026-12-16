@@ -1,7 +1,7 @@
 # Providers and API routes
 
 Use the local namespace that matches your provider key and model access.
-Both proxy modes install the same Xingchi, FreeGG, ExosAI, OpenMinds, and model-prefix routes.
+Both proxy modes install the same Xingchi, FreeGG, ExosAI, OpenMinds, TurboRouter, and model-prefix routes.
 The exact route and method allowlist is in `../request_guard.py`.
 
 ## Client base URLs
@@ -16,6 +16,7 @@ The standalone `proxy.py` entry point also uses `8789`. It provides Responses re
 | FreeGG | `http://127.0.0.1:8789/freegg/v1` | `http://127.0.0.1:8789/freegg` | `http://127.0.0.1:8789/freegg/v1beta` |
 | ExosAI | `http://127.0.0.1:8789/exosai/v1` | `http://127.0.0.1:8789/exosai` | Not exposed |
 | OpenMinds | `http://127.0.0.1:8789/openminds/v1` | `http://127.0.0.1:8789/openminds` | `http://127.0.0.1:8789/openminds/v1beta` |
+| TurboRouter | `http://127.0.0.1:8789/turborouter/v1` | `http://127.0.0.1:8789/turborouter` | `http://127.0.0.1:8789/turborouter/v1beta` |
 
 Clients differ in whether their base URL includes `/v1`.
 Check the final request path. Do not produce `/v1/v1/...`.
@@ -33,6 +34,7 @@ Without one, the relay uses its provider-specific variable:
 | `/freegg` | `FREEGG_API_KEY` | `https://freegg.app` |
 | `/exosai` | `EXOSAI_API_KEY` | `https://api.exosai.tech` |
 | `/openminds` | `OPENMINDS_API_KEY` | `https://openminds.one` |
+| `/turborouter` | `TURBOROUTER_API_KEY` | `https://turborouter.us.ci` |
 
 Xingchi Messages and token counts (standard and Antigravity), plus the Antigravity
 model catalog, prefer `XINGCHI_ANTHROPIC_API_KEY` when supplied. If it is unset,
@@ -290,6 +292,31 @@ Chat conversion always sends `"stream": true` upstream. Streaming chat clients r
 The Xingchi session filter does not apply to OpenMinds.
 No authenticated generation was verified during setup; model access depends on the OpenMinds account and its daily quota.
 The [guide](https://openminds.one/guide/) recommends a 320,000-token context ceiling and automatic compaction in Codex.
+
+## TurboRouter
+
+Use the API host `https://turborouter.us.ci`, with a TurboRouter Bearer key.
+TurboRouter has a separate `/turborouter` namespace and `TURBOROUTER_API_KEY` fallback.
+It is a New API gateway, so the proxy exposes the standard FreeGG surface:
+
+| Client route | Method |
+| --- | --- |
+| `/turborouter/v1/models`, single-model paths | `GET` |
+| `/turborouter/v1/responses`, `/turborouter/v1/responses/compact` | `POST` |
+| `/turborouter/v1/chat/completions` | `POST`, converted to Responses |
+| `/turborouter/v1/completions`, `/turborouter/v1/messages` | `POST`, native relay |
+| `/turborouter/v1/embeddings`, `/turborouter/v1/moderations`, `/turborouter/v1/rerank` | `POST` |
+| `/turborouter/v1/images/generations`, `/turborouter/v1/images/edits`, `/turborouter/v1/edits` | `POST` |
+| `/turborouter/v1/audio/transcriptions`, `/turborouter/v1/audio/translations`, `/turborouter/v1/audio/speech` | `POST` |
+| `/turborouter/v1beta/models`, `/turborouter/v1beta/openai/models` | `GET` |
+| `/turborouter/v1beta/models/{model}:{action}`, `/turborouter/v1/models/{model}:{action}` | `POST` |
+
+Gemini actions: `generateContent`, `streamGenerateContent`, `embedContent`, and `batchEmbedContents`.
+Responses input-token counts, Anthropic token counts, Gemini `countTokens`, account administration, files, and WebSockets are not exposed.
+The Xingchi session filter does not apply to TurboRouter.
+
+An unauthenticated probe returned `401 new_api_error` for `GET /v1/models`, confirming the standard New API surface.
+Authenticated model access, generation, prices, and quotas were not verified by the public probes.
 
 ## Errors and limits
 

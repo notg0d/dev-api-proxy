@@ -105,6 +105,30 @@
       "models": {
         "claude-opus-5": { "name": "OpenMinds · Claude Opus 5", "limit": { "context": 320000, "output": 32000 } }
       }
+    },
+    "TurboRouter": {
+      "name": "TurboRouter (local proxy)",
+      "package": "@opencode/ai/providers/openai-compatible/responses",
+      "env": ["TURBOROUTER_API_KEY"],
+      "settings": {
+        "baseURL": "http://127.0.0.1:8789/turborouter/v1",
+        "transport": "http",
+        "encoding": "none"
+      },
+      "headers": { "X-Proxy-Token": "{env:PROXY_AUTH_TOKEN}" },
+      "models": {
+        "gpt-6.1-sol": { "name": "TurboRouter · GPT-6.1 Sol", "limit": { "context": 320000, "output": 32000 } }
+      }
+    },
+    "TurboRouter-Anthropic": {
+      "name": "TurboRouter Anthropic (local proxy)",
+      "package": "@opencode/ai/providers/anthropic-compatible",
+      "env": ["TURBOROUTER_API_KEY"],
+      "settings": { "baseURL": "http://127.0.0.1:8789/turborouter/v1" },
+      "headers": { "X-Proxy-Token": "{env:PROXY_AUTH_TOKEN}" },
+      "models": {
+        "claude-opus-5": { "name": "TurboRouter · Claude Opus 5", "limit": { "context": 320000, "output": 32000 } }
+      }
     }
   }
 }

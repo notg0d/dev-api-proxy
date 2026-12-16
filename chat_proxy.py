@@ -29,6 +29,7 @@ import xingchi_proxy
 import freegg_proxy
 import exosai_proxy
 import openminds_proxy
+import turborouter_proxy
 import request_telemetry as telemetry
 
 logger = telemetry.detail_logger("dev-api-proxy.combined")
@@ -752,6 +753,7 @@ async def health():
         "additional_upstreams": {
             "xingchi": xingchi_proxy.UPSTREAM, "freegg": freegg_proxy.UPSTREAM,
             "exosai": exosai_proxy.UPSTREAM, "openminds": openminds_proxy.UPSTREAM,
+            "turborouter": turborouter_proxy.UPSTREAM,
         },
         "stats": STATS,
         "responses_stats": proxy.STATS,
@@ -826,6 +828,7 @@ xingchi_proxy.register_routes(app, proxy)
 freegg_proxy.register_routes(app, proxy)
 exosai_proxy.register_routes(app, proxy)
 openminds_proxy.register_routes(app, proxy)
+turborouter_proxy.register_routes(app, proxy)
 
 
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])

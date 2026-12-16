@@ -76,6 +76,7 @@ class ModelDiscovery:
         ("freegg", "FreeGG", "/freegg/v1/models", ("FREEGG_API_KEY",)),
         ("exosai", "ExosAI", "/exosai/v1/models", ("EXOSAI_API_KEY",)),
         ("openminds", "OpenMinds", "/openminds/v1/models", ("OPENMINDS_API_KEY",)),
+        ("turborouter", "TurboRouter", "/turborouter/v1/models", ("TURBOROUTER_API_KEY",)),
     )
 
     def __init__(

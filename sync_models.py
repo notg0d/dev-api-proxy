@@ -270,6 +270,8 @@ _DESTINATIONS = {
     "ExosAI": ("exosai", "chat", "/exosai/v1"),
     "OpenMinds": ("openminds", "responses", "/openminds/v1"),
     "OpenMinds-Anthropic": ("openminds", "messages", "/openminds"),
+    "TurboRouter": ("turborouter", "responses", "/turborouter/v1"),
+    "TurboRouter-Anthropic": ("turborouter", "messages", "/turborouter"),
 }
 _ADAPTERS = {
     "responses": ("@opencode/ai/providers/openai-compatible/responses", "openai-responses", "@ai-sdk/openai"),

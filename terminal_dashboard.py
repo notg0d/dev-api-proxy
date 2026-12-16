@@ -220,7 +220,7 @@ class Dashboard:
             self.animations = not self.animations
         elif key == "r":
             self.model_refresh_requested = self.view == "models"
-        elif self.view == "models" and len(key) == 1 and key in "123456" \
+        elif self.view == "models" and len(key) == 1 and key in "1234567" \
                 and int(key) - 1 < len(self.discovery.providers):
             self.selected_provider = int(key) - 1
             self.scroll, self.model_query = 0, ""

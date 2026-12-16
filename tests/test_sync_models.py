@@ -269,6 +269,18 @@ class CompatibilityTests(unittest.TestCase):
         self.assertTrue(config["providers"]["OpenMinds"]["models"]["gpt-6.1-sol"]["name"].startswith("OpenMinds · "))
         self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 0)
 
+    def test_turborouter_responses_and_anthropic_destinations(self):
+        row = {"id": "gpt-6.1-sol", "display_name": "GPT-6.1 Sol", "context_length": 320000}
+        claude = {"id": "claude-opus-5", "display_name": "Claude Opus 5"}
+        catalogs = {"turborouter": {"gpt-6.1-sol": row, "claude-opus-5": claude}}
+        config = opencode("TurboRouter", "/turborouter/v1", "openai-compatible/responses")
+        config["providers"].update(opencode("TurboRouter-Anthropic", "/turborouter", "anthropic-compatible")["providers"])
+        self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 2)
+        self.assertIn("gpt-6.1-sol", config["providers"]["TurboRouter"]["models"])
+        self.assertIn("claude-opus-5", config["providers"]["TurboRouter-Anthropic"]["models"])
+        self.assertTrue(config["providers"]["TurboRouter"]["models"]["gpt-6.1-sol"]["name"].startswith("TurboRouter · "))
+        self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 0)
+
     def test_no_fake_codex_metadata_or_hidden_choices(self):
         invalid = [{**TEMPLATE, "visibility": "hide"}, {**TEMPLATE, "supported_in_api": False},
                    {**TEMPLATE, "model_messages": None}, {"slug": GPT}, {**TEMPLATE, "slug": "xingchi/" + GPT}]

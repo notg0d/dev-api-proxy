@@ -285,7 +285,7 @@ def build_dashboard(
             nav_row += ("  " if nav_row else "") + item
         output.extend(row(part, bold) for part in wrap(nav_row))
     output.append(rule(ml, mr))
-    footer = (["1-6 Provider  R Refresh  / Search"] if view == "models" else [
+    footer = (["1-7 Provider  R Refresh  / Search"] if view == "models" else [
         f"J/K Scroll  A Motion {'on' if animations else 'off'}"]) + ["Q Stop   Ctrl+C Stop"]
     footer_lines = [row(part) for line in footer for part in wrap(line)]
     capacity = max(1, rows - len(output) - len(footer_lines) - 2)
@@ -306,7 +306,7 @@ def build_dashboard(
                 add(sessions[0].tps_label)
             add(f"Listen       {base_url}")
             add("APIs         Responses + Chat" if mode == "combined" else "API          Responses")
-            add("Providers    Xingchi/FreeGG/ExosAI/OpenMinds")
+            add("Providers    Xingchi / FreeGG / ExosAI / OpenMinds / TurboRouter")
             add(f"Uptime       {uptime}")
             add(f"Requests     {status.requests:,}  Active       {status.active:,}")
             add(f"Retries      {status.retries:,}  HTTP errors {status.errors:,}")
@@ -314,11 +314,11 @@ def build_dashboard(
             overview = ["Overview", f"Requests     {status.requests:,}    Active       {status.active:,}    Uptime {uptime}",
                 f"Retries   {status.retries:,}     HTTP errors  {status.errors:,}",
                 "Primary API  Responses + Chat Completions" if mode == "combined" else "Primary API  Responses",
-                "Provider APIs /xingchi/v1, /freegg/v1, /exosai/v1, /openminds/v1"]
+                "Routes /xingchi/v1, /freegg/v1, /exosai/v1, /openminds/v1, /turborouter/v1"]
             if columns >= 110 and rows >= 32:
                 left_width = max(_cell_width(line) for line in overview) + 4
                 routes = ["Routes / active requests"]
-                for index, provider in enumerate(("primary", "xingchi", "freegg", "exosai", "openminds")):
+                for index, provider in enumerate(("primary", "xingchi", "freegg", "exosai", "openminds", "turborouter")):
                     count = sum(session.provider == provider for session in sessions)
                     track = (_motion_ribbon(10, motion_time + index, terminal.unicode) if count and animations
                              else ("─" if terminal.unicode else "-") * 10)
@@ -364,7 +364,7 @@ def build_dashboard(
             add()
     elif view == "models":
         add(f"{indicator} Provider models", bold)
-        add("1-6 Provider  R Refresh  / Search", muted)
+        add("1-7 Provider  R Refresh  / Search", muted)
         for line in model_lines or ("No model catalogs have been loaded",):
             add(line.strip())
     elif view == "health":
@@ -373,7 +373,7 @@ def build_dashboard(
         add(f"Health       {base_url}/_health")
         add("Identity     verified" if status.phase == "Ready" else "Identity     unverified")
         add("APIs         Responses + Chat Completions" if mode == "combined" else "API          Responses")
-        add("Providers    Xingchi/FreeGG/ExosAI/OpenMinds" if columns < 60 else "Provider APIs /xingchi/v1, /freegg/v1, /exosai/v1, /openminds/v1")
+        add("Providers    Xingchi / FreeGG / ExosAI / OpenMinds / TurboRouter" if columns < 60 else "Routes /xingchi/v1, /freegg/v1, /exosai/v1, /openminds/v1, /turborouter/v1")
         add(f"Uptime       {uptime}")
         if rows >= 22:
             add("Checks the local listener; provider availability is not tested.", muted)

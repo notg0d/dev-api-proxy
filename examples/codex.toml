@@ -42,3 +42,12 @@ env_key = "OPENMINDS_API_KEY"
 requires_openai_auth = false
 supports_websockets = false
 env_http_headers = { "X-Proxy-Token" = "PROXY_AUTH_TOKEN" }
+
+[model_providers.turborouter]
+name = "TurboRouter (local proxy)"
+base_url = "http://127.0.0.1:8789/turborouter/v1"
+wire_api = "responses"
+env_key = "TURBOROUTER_API_KEY"
+requires_openai_auth = false
+supports_websockets = false
+env_http_headers = { "X-Proxy-Token" = "PROXY_AUTH_TOKEN" }

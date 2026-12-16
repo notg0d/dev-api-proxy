@@ -210,6 +210,7 @@ import xingchi_proxy
 import freegg_proxy
 import exosai_proxy
 import openminds_proxy
+import turborouter_proxy
 
 UPSTREAM = os.environ.get("AGENTROUTER_UPSTREAM", "https://agentrouter.org").rstrip("/")
 DEFAULT_LISTEN_HOST = "127.0.0.1"
@@ -849,6 +850,7 @@ def redact_sensitive(text: str) -> str:
         os.environ.get("FREEGG_API_KEY"),
         os.environ.get("EXOSAI_API_KEY"),
         os.environ.get("OPENMINDS_API_KEY"),
+        os.environ.get("TURBOROUTER_API_KEY"),
     ):
         if secret:
             text = text.replace(secret, "[redacted]")
@@ -1114,6 +1116,7 @@ def startup_summary(
         ("FreeGG", freegg_proxy.UPSTREAM, "/freegg/v1", bool(os.environ.get("FREEGG_API_KEY"))),
         ("ExosAI", exosai_proxy.UPSTREAM, "/exosai/v1", bool(os.environ.get("EXOSAI_API_KEY"))),
         ("OpenMinds", openminds_proxy.UPSTREAM, "/openminds/v1", bool(os.environ.get("OPENMINDS_API_KEY"))),
+        ("TurboRouter", turborouter_proxy.UPSTREAM, "/turborouter/v1", bool(os.environ.get("TURBOROUTER_API_KEY"))),
     )
     return build_summary(
         mode=mode, host=host or LISTEN_HOST, port=PORT if port is None else port, providers=providers,
@@ -1161,7 +1164,7 @@ async def _app_lifespan(_: FastAPI):
 
 app = FastAPI(
     title="dev-api-proxy",
-    description="Local Responses proxy for OpenCode with primary-upstream recovery and native Xingchi, FreeGG, ExosAI, and OpenMinds routes",
+    description="Local Responses proxy for OpenCode with primary-upstream recovery and native Xingchi, FreeGG, ExosAI, OpenMinds, and TurboRouter routes",
     version=VERSION,
     lifespan=_app_lifespan,
 )
@@ -1231,6 +1234,7 @@ async def health():
         "additional_upstreams": {
             "xingchi": xingchi_proxy.UPSTREAM, "freegg": freegg_proxy.UPSTREAM,
             "exosai": exosai_proxy.UPSTREAM, "openminds": openminds_proxy.UPSTREAM,
+            "turborouter": turborouter_proxy.UPSTREAM,
         },
         "stats": STATS,
     }
@@ -2312,6 +2316,7 @@ xingchi_proxy.register_routes(app, sys.modules[__name__])
 freegg_proxy.register_routes(app, sys.modules[__name__])
 exosai_proxy.register_routes(app, sys.modules[__name__])
 openminds_proxy.register_routes(app, sys.modules[__name__])
+turborouter_proxy.register_routes(app, sys.modules[__name__])
 
 
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])

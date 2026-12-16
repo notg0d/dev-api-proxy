@@ -60,7 +60,8 @@ class DocumentationTests(unittest.TestCase):
         text = (ROOT / "examples/opencode.jsonc").read_text(encoding="utf-8")
         config = json.loads(re.sub(r"(?m)^\s*//.*$", "", text))
         expected = {"Primary": "", "Xingchi": "/xingchi", "FreeGG": "/freegg", "FreeGG-Anthropic": "/freegg",
-                    "ExosAI": "/exosai", "OpenMinds": "/openminds", "OpenMinds-Anthropic": "/openminds"}
+                    "ExosAI": "/exosai", "OpenMinds": "/openminds", "OpenMinds-Anthropic": "/openminds",
+                    "TurboRouter": "/turborouter", "TurboRouter-Anthropic": "/turborouter"}
         self.assertEqual(set(config["providers"]), expected.keys())
         for provider, prefix in expected.items():
             definition = config["providers"][provider]
@@ -74,8 +75,8 @@ class DocumentationTests(unittest.TestCase):
     @unittest.skipIf(tomllib is None, "Standard-library TOML validation requires Python 3.11+")
     def test_codex_examples_have_distinct_auth_sources(self):
         config = tomllib.loads((ROOT / "examples/codex.toml").read_text(encoding="utf-8"))
-        self.assertEqual(set(config["model_providers"]), {"xingchi", "freegg", "exosai", "openminds"})
-        for provider in ("xingchi", "freegg", "exosai", "openminds"):
+        self.assertEqual(set(config["model_providers"]), {"xingchi", "freegg", "exosai", "openminds", "turborouter"})
+        for provider in ("xingchi", "freegg", "exosai", "openminds", "turborouter"):
             definition = config["model_providers"][provider]
             self.assertEqual(definition["env_key"], provider.upper() + "_API_KEY")
             self.assertNotIn("experimental_bearer_token", definition)

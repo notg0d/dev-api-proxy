@@ -40,6 +40,7 @@ An unavailable catalog does not prevent updates from other catalogs. If all cata
 In OpenCode and OMO, the script checks the provider ID, API adapter, and URL together.
 Use `Xingchi` for GPT models over Responses and `ExosAI` for native Chat Completions.
 Use `OpenMinds` for GPT models over its streaming Responses route, and `OpenMinds-Anthropic` with the `anthropic-compatible` package and base `http://127.0.0.1:8789/openminds` for Messages. OpenMinds Chat conversion is covered by the `OpenMinds` destination only when that provider uses the Responses package; a chat-package provider at `/openminds/v1` also works because conversion is local.
+Use `TurboRouter` for GPT models over Responses and `TurboRouter-Anthropic` with the `anthropic-compatible` package and base `http://127.0.0.1:8789/turborouter` for Messages.
 For Xingchi Antigravity, use `Xingchi-Anthropic` with the routing header or an existing [Claude Code adapter](#claude-code-only-xingchi-keys).
 For ExosAI, it requires `access.billing_mode` set to `free` and Chat support with streaming enabled or unspecified.
 New ExosAI entries in OpenCode V2 and OMO use a positive output limit of at most 32,000 tokens.
@@ -109,7 +110,7 @@ Keep separate provider definitions for separate native URLs and credentials.
 
 For Responses, use `@opencode/ai/providers/openai-compatible/responses`.
 For Chat Completions, use `@opencode/ai/providers/openai-compatible`.
-The proxy converts primary, Xingchi, FreeGG, and OpenMinds Chat requests to Responses.
+The proxy converts primary, Xingchi, FreeGG, OpenMinds, and TurboRouter Chat requests to Responses.
 OpenMinds conversion always streams upstream; see [OpenMinds routes](providers.md#openminds).
 ExosAI Chat stays native. Use `@opencode/ai/providers/openai-compatible` with `http://127.0.0.1:8789/exosai/v1`.
 The example includes a separate `ExosAI` provider with its own `EXOSAI_API_KEY` source.
@@ -343,13 +344,13 @@ python model_catalog.py --source source-models.json --output provider-picker-mod
 
 The generator:
 
-- Creates Xingchi, FreeGG, ExosAI, and OpenMinds labels and matching `provider/model` IDs.
+- Creates Xingchi, FreeGG, ExosAI, OpenMinds, and TurboRouter labels and matching `provider/model` IDs.
 - Copies source model instructions, capabilities, and reasoning options.
 - Gives each provider its own compaction fingerprint prefix.
 - Retains unqualified IDs as hidden compatibility entries for older chats.
 - Writes output atomically and does not overwrite the source.
 
-Four source models produce sixteen labelled picker choices and four hidden compatibility entries.
+Four source models produce twenty labelled picker choices and four hidden compatibility entries.
 Remove generated choices that the selected provider does not list or support through Responses.
 Use `--overwrite` only to replace a previously generated output.
 Do not publish source or generated catalogs containing private instructions.
@@ -378,7 +379,7 @@ enable_request_compression = false
 ```
 
 For this canonical base, configure a proxy-side key for each provider you want to select.
-Use `XINGCHI_API_KEY`, `FREEGG_API_KEY`, `EXOSAI_API_KEY`, or `OPENMINDS_API_KEY` for the provider you select.
+Use `XINGCHI_API_KEY`, `FREEGG_API_KEY`, `EXOSAI_API_KEY`, `OPENMINDS_API_KEY`, or `TURBOROUTER_API_KEY` for the provider you select.
 The client gateway does not need an unrelated upstream key.
 
 For an existing Xingchi connection, you can keep its provider ID, native base URL, and existing client key.
@@ -395,11 +396,12 @@ This avoids changing saved chats to another gateway provider ID.
 | `/xingchi/v1` | `freegg/<model>` | Proxy-side FreeGG key; the client Xingchi key is removed |
 | `/xingchi/v1` | `exosai/<model>` | Proxy-side ExosAI key; the client Xingchi key is removed |
 | `/xingchi/v1` | `openminds/<model>` | Proxy-side OpenMinds key; the client Xingchi key is removed |
+| `/xingchi/v1` | `turborouter/<model>` | Proxy-side TurboRouter key; the client Xingchi key is removed |
 
 Cookie and unrelated account-routing credentials are removed from aliased requests.
 Missing fallback keys return `400` with `provider_api_key_missing`, without an upstream request.
 Unsupported provider routes return `unsupported_provider_route`; they do not fall back to the anchor provider.
-FreeGG, ExosAI, and OpenMinds input-token counts are unsupported by the current allowlist.
+FreeGG, ExosAI, OpenMinds, and TurboRouter input-token counts are unsupported by the current allowlist.
 ExosAI also does not expose `/responses/compact`.
 
 `X-Proxy-Model-Routing: 1` makes undecodable picker requests fail locally instead of silently using the original native path.

@@ -45,6 +45,7 @@ This example uses combined mode, the limits from `.env.example`, and a Xingchi f
     FreeGG       /freegg/v1   client            https://freegg.app
     ExosAI       /exosai/v1   client            https://api.exosai.tech
     OpenMinds    /openminds/v1 client           https://openminds.one
+    TurboRouter  /turborouter/v1 client         https://turborouter.us.ci
 
   Runtime settings
     Local auth   disabled
@@ -200,7 +201,7 @@ PROXY_MODEL_PRICING={"freegg/custom-model":{"input":1,"output":3},"exosai/exampl
 
 The proxy checks `provider/model`, `provider/*`, the plain model ID, then the built-in rates, in that order.
 Only a final `/*` has wildcard meaning; model names otherwise match exactly.
-Use `primary` for AgentRouter, `xingchi-anthropic` for `/xingchi/antigravity/`, or `xingchi`, `freegg`, `exosai`, and `openminds` for their respective routes.
+Use `primary` for AgentRouter, `xingchi-anthropic` for `/xingchi/antigravity/`, or `xingchi`, `freegg`, `exosai`, `openminds`, and `turborouter` for their respective routes.
 Set `input` and `output` to finite, nonnegative rates. Optional `cache_read` and `cache_write` default to `input`.
 Custom rates apply to all input sizes, cache lifetimes, and times of day.
 Optional `inferred: true` labels the rate as `inferred price` in the active-session estimate.

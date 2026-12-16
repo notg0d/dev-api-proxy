@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.18.0 - 2026-12-16
+
+### Added
+
+- TurboRouter provider namespace at `/turborouter/v1` with `TURBOROUTER_API_KEY` fallback, `/turborouter/<model>` picker routing, dashboard discovery, and model-sync destinations for OpenCode and OMO. TurboRouter is a New API gateway, so the full FreeGG surface applies: native Responses, Anthropic Messages, Gemini, embeddings, media, and audio, with Chat Completions converted to Responses.
+- TurboRouter model catalogs join the `sync_models.py` automation alongside the primary, Xingchi, FreeGG, ExosAI, and OpenMinds catalogs.
+
+### Upgrade notes
+
+Keep `.env` and restart the proxy worker. The TurboRouter namespace is inert until `TURBOROUTER_API_KEY` is set or a client sends its own TurboRouter key. Check that `/_health` reports version `1.18.0`.
+See the [release notes](docs/releases/v1.18.0.md#upgrade).
+
 ## 1.17.0 - 2026-12-16
 
 ### Added

@@ -37,6 +37,8 @@ Configure client credentials separately or use proxy-side fallbacks for provider
 | `EXOSAI_API_KEY` | Empty | ExosAI fallback only; use an ExosAI Bearer key |
 | `OPENMINDS_UPSTREAM` | `https://openminds.one` | OpenMinds server; optional trailing `/v1` is normalized |
 | `OPENMINDS_API_KEY` | Empty | OpenMinds fallback only; use an OpenMinds Bearer key |
+| `TURBOROUTER_UPSTREAM` | `https://turborouter.us.ci` | TurboRouter server; optional trailing `/v1` is normalized |
+| `TURBOROUTER_API_KEY` | Empty | TurboRouter fallback only; use a TurboRouter Bearer key |
 | `PROXY_AUTH_TOKEN` | Empty | Separate local access token; required on non-loopback startup |
 
 Native server settings must be HTTP(S) origins, with optional `/v1`.
@@ -151,7 +153,7 @@ Other settings retain their existing parsing behavior; do not assume every numer
 | `OPENROUTER_REWRITE_MAX_TIME_S` | `60` | Overall rewrite budget per rejection in seconds |
 
 This applies only to the primary Responses path and to Chat requests translated onto it.
-Native Xingchi, FreeGG, ExosAI, and OpenMinds relays are not rewritten, and a rejection after partial
+Native Xingchi, FreeGG, ExosAI, OpenMinds, and TurboRouter relays are not rewritten, and a rejection after partial
 streamed output is never replayed.
 Attempt `0` rephrases only the last user message; later attempts widen to all user messages
 and increase abstraction. System, developer, assistant, and tool-output items are left

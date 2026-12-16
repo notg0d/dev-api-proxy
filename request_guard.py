@@ -89,6 +89,7 @@ XINGCHI_PREFIX = "/xingchi"
 FREEGG_PREFIX = "/freegg"
 EXOSAI_PREFIX = "/exosai"
 OPENMINDS_PREFIX = "/openminds"
+TURBOROUTER_PREFIX = "/turborouter"
 OPENMINDS_POST_PATHS = frozenset({
     "/v1/responses", "/v1/responses/compact",
     "/v1/messages", "/v1/messages/count_tokens",
@@ -109,6 +110,11 @@ NEWAPI_POST_PATHS = frozenset({
 def freegg_upstream_path(path: str) -> str:
     """Map the isolated FreeGG namespace to native New API routes."""
     return _newapi_upstream_path(path, FREEGG_PREFIX)
+
+
+def turborouter_upstream_path(path: str) -> str:
+    """Map the isolated TurboRouter namespace to native New API routes."""
+    return _newapi_upstream_path(path, TURBOROUTER_PREFIX)
 
 
 def exosai_upstream_path(path: str) -> str:
@@ -253,6 +259,8 @@ def allowed_methods(path: str) -> frozenset[str]:
         return _exosai_allowed_methods(path)
     if path.startswith(OPENMINDS_PREFIX + "/"):
         return _openminds_allowed_methods(path)
+    if path.startswith(TURBOROUTER_PREFIX + "/"):
+        return _newapi_allowed_methods(path, TURBOROUTER_PREFIX)
     if path.startswith(FREEGG_PREFIX + "/"):
         return _newapi_allowed_methods(path, FREEGG_PREFIX)
     if path.startswith(XINGCHI_PREFIX + "/"):
@@ -296,7 +304,7 @@ class ProxyRequestGuard:
         if path in ("/_health", "/_stats"):
             await self._handle_request(scope, receive, send, methods)
             return
-        provider = (next((prefix[1:] for prefix in (XINGCHI_PREFIX, FREEGG_PREFIX, EXOSAI_PREFIX, OPENMINDS_PREFIX)
+        provider = (next((prefix[1:] for prefix in (XINGCHI_PREFIX, FREEGG_PREFIX, EXOSAI_PREFIX, OPENMINDS_PREFIX, TURBOROUTER_PREFIX)
                           if path.startswith(prefix + "/")), "primary") if methods else "local")
         method = scope.get("method")
         trace = RequestTrace(method if method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"} else "OTHER",
