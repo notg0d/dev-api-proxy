@@ -430,6 +430,23 @@ class _ProviderLogger(logging.LoggerAdapter):
         return message.replace("Xingchi", self.extra["label"]), kwargs
 
 
+def _final_responses_object(backend, content: bytes):
+    """Return the completed Responses object from a buffered SSE body, if any."""
+    final = None
+    for frame in content.replace(b"\r\n", b"\n").split(b"\n\n"):
+        if not frame.strip():
+            continue
+        event, obj, _data = backend._parse_sse_frame(frame)
+        if not isinstance(obj, dict):
+            continue
+        response = obj.get("response")
+        if isinstance(response, dict) and (
+                event in ("response.completed", "response.incomplete", "response.failed")
+                or obj.get("type") in ("response.completed", "response.incomplete", "response.failed")):
+            final = response
+    return final
+
+
 def register_chat_conversion(
     app: FastAPI, backend, *, prefix: str, upstream, provider: str,
     endpoint_path: str = "/v1/responses",
@@ -456,7 +473,11 @@ def register_chat_conversion(
         if provider == "xingchi":
             headers = prepare_client_headers(headers)
         headers["content-type"] = "application/json"
-        body = json.dumps(chat_proxy.build_responses_payload(payload), ensure_ascii=False).encode("utf-8")
+        converted = chat_proxy.build_responses_payload(payload)
+        if provider == "openminds":
+            # OpenMinds rejects non-streaming Responses requests outright.
+            converted["stream"] = True
+        body = json.dumps(converted, ensure_ascii=False).encode("utf-8")
         params = request.query_params.multi_items()
         if provider == "xingchi":
             # The translated JSON body is newly built and is not content-encoded.
@@ -485,6 +506,19 @@ def register_chat_conversion(
             )
             response_headers = backend._clean_response_headers(response.headers)
             if response.is_success and "text/event-stream" in response.headers.get("content-type", "").lower():
+                if provider == "openminds" and not payload.get("stream"):
+                    # The mandatory upstream stream is buffered back into one
+                    # Chat completion for clients that did not ask to stream.
+                    content = await backend._read_and_close_response(response, request)
+                    parsed = _final_responses_object(backend, content)
+                    if not isinstance(parsed, dict):
+                        return JSONResponse(status_code=502, content={"error": {
+                            "type": "proxy_error", "code": "openminds_upstream_error",
+                            "message": "openminds upstream stream ended without a final response",
+                        }})
+                    telemetry.note_payload(parsed)
+                    return JSONResponse(content=chat_proxy.responses_json_to_chat(parsed, payload["model"]),
+                                        status_code=response.status_code, headers=response_headers)
                 queue = asyncio.Queue(maxsize=32)
                 producer_exc = []
                 producer_task = backend._start_sse_producer(response, queue, producer_exc)

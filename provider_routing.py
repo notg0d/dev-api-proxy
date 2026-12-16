@@ -10,7 +10,7 @@ from request_guard import XINGCHI_MESSAGES_UPSTREAM_PATHS, allowed_methods, xing
 from request_telemetry import current, route_request
 
 
-PROVIDER_LABELS = {"xingchi": "Xingchi", "freegg": "FreeGG", "exosai": "ExosAI"}
+PROVIDER_LABELS = {"xingchi": "Xingchi", "freegg": "FreeGG", "exosai": "ExosAI", "openminds": "OpenMinds"}
 XINGCHI_ANTHROPIC_KEY_ENV = "XINGCHI_ANTHROPIC_API_KEY"
 _XINGCHI_ANTHROPIC_UPSTREAM_PATHS = XINGCHI_MESSAGES_UPSTREAM_PATHS | frozenset({
     "/antigravity/models", "/antigravity/v1/models",

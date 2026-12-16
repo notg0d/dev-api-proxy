@@ -109,6 +109,33 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(origin=origin), self.assertRaises(ValueError):
                     await sync.discover(origin, transport=httpx.MockTransport(handler))
 
+    async def test_health_transport_failures_retry_within_the_wait_window(self):
+        attempts = 0
+
+        def handler(request):
+            nonlocal attempts
+            if request.url.path == "/_health":
+                attempts += 1
+                if attempts < 3:
+                    raise httpx.ConnectError("worker restarting", request=request)
+                return httpx.Response(200, json={**HEALTH, "proxy_auth_enabled": False})
+            return httpx.Response(200, json={"data": []})
+
+        with patch.object(sync, "HEALTH_RETRY_S", 0.01), patch.object(sync, "HEALTH_WAIT_S", 2.0), \
+                redirect_stdout(io.StringIO()):
+            result = await sync.discover(ORIGIN, transport=httpx.MockTransport(handler))
+        self.assertEqual(attempts, 3)
+        self.assertEqual(result, {})
+
+    async def test_health_transport_failure_still_fails_after_the_wait_window(self):
+        def handler(request):
+            raise httpx.ConnectError("worker down", request=request)
+
+        with patch.object(sync, "HEALTH_RETRY_S", 0.01), patch.object(sync, "HEALTH_WAIT_S", 0.05), \
+                redirect_stdout(io.StringIO()):
+            with self.assertRaises(httpx.ConnectError):
+                await sync.discover(ORIGIN, transport=httpx.MockTransport(handler))
+
     async def test_reject_oversize_duplicate_and_malformed_catalogs(self):
         with self.assertRaises(ValueError):
             sync.catalog("xingchi", {"data": [{"id": GPT}, {"id": GPT, "display_name": "conflict"}]})
@@ -229,6 +256,18 @@ class CompatibilityTests(unittest.TestCase):
         catalogs["exosai"][GPT + ":free"]["capabilities"] = {"responses": True, "responsesStreaming": True}
         self.assertEqual(sync.update_picker(config, catalogs), 1)
         self.assertEqual(config["models"][-1]["slug"], "exosai/" + GPT + ":free")
+
+    def test_openminds_responses_and_anthropic_destinations(self):
+        row = {"id": "gpt-6.1-sol", "display_name": "GPT-6.1 Sol", "context_length": 320000}
+        claude = {"id": "claude-opus-5", "display_name": "Claude Opus 5"}
+        catalogs = {"openminds": {"gpt-6.1-sol": row, "claude-opus-5": claude}}
+        config = opencode("OpenMinds", "/openminds/v1", "openai-compatible/responses")
+        config["providers"].update(opencode("OpenMinds-Anthropic", "/openminds", "anthropic-compatible")["providers"])
+        self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 2)
+        self.assertIn("gpt-6.1-sol", config["providers"]["OpenMinds"]["models"])
+        self.assertIn("claude-opus-5", config["providers"]["OpenMinds-Anthropic"]["models"])
+        self.assertTrue(config["providers"]["OpenMinds"]["models"]["gpt-6.1-sol"]["name"].startswith("OpenMinds · "))
+        self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 0)
 
     def test_no_fake_codex_metadata_or_hidden_choices(self):
         invalid = [{**TEMPLATE, "visibility": "hide"}, {**TEMPLATE, "supported_in_api": False},

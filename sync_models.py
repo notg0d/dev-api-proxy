@@ -32,6 +32,10 @@ ROUTES = {key: path for key, _, path, _ in ModelDiscovery.PROVIDER_SPECS}
 ROUTES["codex"] = "/xingchi/backend-api/codex/models"
 PICKER_CLIENT = "ChatGPT Desktop / Codex"
 PICKER_TIMEOUT_S = 90
+# The scheduled sync must survive a worker that is restarting or briefly
+# unreachable instead of failing the whole run on the first refused socket.
+HEALTH_WAIT_S = 30.0
+HEALTH_RETRY_S = 2.0
 ANTIGRAVITY = "xingchi/antigravity/"
 LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]*(?:/[a-zA-Z0-9][a-zA-Z0-9_.+-]*)?(?::[a-zA-Z0-9._-]+)?")
@@ -97,7 +101,17 @@ async def discover(origin: str, *, transport=None) -> Catalogs:
                     buf.extend(chunk)
             return client_json.loads(bytes(buf))
 
-        health = await asyncio.wait_for(read("/_health", {}, 5), 5)
+        health = None
+        health_deadline = asyncio.get_running_loop().time() + HEALTH_WAIT_S
+        while True:
+            try:
+                health = await asyncio.wait_for(read("/_health", {}, 5), 5)
+                break
+            except (httpx.TransportError, asyncio.TimeoutError):
+                remaining = health_deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise
+                await asyncio.sleep(min(HEALTH_RETRY_S, remaining))
         if health.get("status") != "ok" or health.get("proxy") != "dev-api-proxy":
             raise ValueError("Unexpected listener")
         headers = {"Accept": "application/json"}
@@ -254,6 +268,8 @@ _DESTINATIONS = {
     "Xingchi": ("xingchi", "responses", "/xingchi/v1"),
     "Xingchi-Anthropic": ("xingchi-anthropic", "messages", ""),
     "ExosAI": ("exosai", "chat", "/exosai/v1"),
+    "OpenMinds": ("openminds", "responses", "/openminds/v1"),
+    "OpenMinds-Anthropic": ("openminds", "messages", "/openminds"),
 }
 _ADAPTERS = {
     "responses": ("@opencode/ai/providers/openai-compatible/responses", "openai-responses", "@ai-sdk/openai"),

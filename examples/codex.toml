@@ -33,3 +33,12 @@ env_key = "FREEGG_API_KEY"
 requires_openai_auth = false
 supports_websockets = false
 env_http_headers = { "X-Proxy-Token" = "PROXY_AUTH_TOKEN" }
+
+[model_providers.openminds]
+name = "OpenMinds (local proxy)"
+base_url = "http://127.0.0.1:8789/openminds/v1"
+wire_api = "responses"
+env_key = "OPENMINDS_API_KEY"
+requires_openai_auth = false
+supports_websockets = false
+env_http_headers = { "X-Proxy-Token" = "PROXY_AUTH_TOKEN" }

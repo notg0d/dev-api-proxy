@@ -1,7 +1,7 @@
 # Providers and API routes
 
 Use the local namespace that matches your provider key and model access.
-Both proxy modes install the same Xingchi, FreeGG, ExosAI, and model-prefix routes.
+Both proxy modes install the same Xingchi, FreeGG, ExosAI, OpenMinds, and model-prefix routes.
 The exact route and method allowlist is in `../request_guard.py`.
 
 ## Client base URLs
@@ -15,6 +15,7 @@ The standalone `proxy.py` entry point also uses `8789`. It provides Responses re
 | Xingchi | `http://127.0.0.1:8789/xingchi/v1` | `http://127.0.0.1:8789/xingchi` | `http://127.0.0.1:8789/xingchi/v1beta` |
 | FreeGG | `http://127.0.0.1:8789/freegg/v1` | `http://127.0.0.1:8789/freegg` | `http://127.0.0.1:8789/freegg/v1beta` |
 | ExosAI | `http://127.0.0.1:8789/exosai/v1` | `http://127.0.0.1:8789/exosai` | Not exposed |
+| OpenMinds | `http://127.0.0.1:8789/openminds/v1` | `http://127.0.0.1:8789/openminds` | `http://127.0.0.1:8789/openminds/v1beta` |
 
 Clients differ in whether their base URL includes `/v1`.
 Check the final request path. Do not produce `/v1/v1/...`.
@@ -31,6 +32,7 @@ Without one, the relay uses its provider-specific variable:
 | `/xingchi` | `XINGCHI_API_KEY` | `https://api.xingchiapi.com` |
 | `/freegg` | `FREEGG_API_KEY` | `https://freegg.app` |
 | `/exosai` | `EXOSAI_API_KEY` | `https://api.exosai.tech` |
+| `/openminds` | `OPENMINDS_API_KEY` | `https://openminds.one` |
 
 Xingchi Messages and token counts (standard and Antigravity), plus the Antigravity
 model catalog, prefer `XINGCHI_ANTHROPIC_API_KEY` when supplied. If it is unset,
@@ -267,6 +269,27 @@ The public catalog is not a substitute for the authenticated model list.
 See [API endpoints](https://docs.exosai.tech/endpoints), [authentication](https://docs.exosai.tech/authentication),
 [model directory](https://docs.exosai.tech/model-directory), [public catalog](https://api.exosai.tech/v1/catalog),
 [rate limits](https://docs.exosai.tech/rate-limits), and [error codes](https://docs.exosai.tech/errors-and-status-codes).
+
+## OpenMinds
+
+Use the API host `https://openminds.one`, with an OpenMinds Bearer key.
+OpenMinds has a separate `/openminds` namespace and `OPENMINDS_API_KEY` fallback.
+The service exposes only its Codex CLI, Claude Code, and Gemini CLI surfaces; unauthenticated probes on 2026-12-15 returned `401` for the routes below and `404 unsupported_endpoint` for Chat Completions, completions, embeddings, moderations, rerank, images, audio, Responses input-token counts, and single-model lookups.
+
+| Client route | Method |
+| --- | --- |
+| `/openminds/v1/models`, `/openminds/v1beta/models` | `GET` |
+| `/openminds/v1/responses`, `/openminds/v1/responses/compact` | `POST`, native Responses |
+| `/openminds/v1/chat/completions` | `POST`, converted locally to streaming Responses |
+| `/openminds/v1/messages`, `/openminds/v1/messages/count_tokens` | `POST`, native Anthropic |
+| `/openminds/v1beta/models/{model}:generateContent`, `:streamGenerateContent`, `:countTokens` | `POST` |
+
+Each route also accepts an unversioned alias, such as `/openminds/responses`.
+Responses and Messages are streaming-only upstream: a native request without `"stream": true` keeps the upstream `400 stream_required` response.
+Chat conversion always sends `"stream": true` upstream. Streaming chat clients receive translated SSE; non-streaming clients receive one buffered JSON completion built from the final Responses object, and a stream that ends without one returns `502`.
+The Xingchi session filter does not apply to OpenMinds.
+No authenticated generation was verified during setup; model access depends on the OpenMinds account and its daily quota.
+The [guide](https://openminds.one/guide/) recommends a 320,000-token context ceiling and automatic compaction in Codex.
 
 ## Errors and limits
 

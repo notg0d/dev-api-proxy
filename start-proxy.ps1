@@ -304,7 +304,7 @@ $ErrorActionPreference = 'Stop'
 # 4. Load user-scoped provider credentials when the process has none.
 # ---------------------------------------------------------------------------
 foreach ($name in @('CODEX_GATEWAY_API_KEY', 'AGENTROUTER_API_KEY', 'XINGCHI_API_KEY',
-                    'XINGCHI_ANTHROPIC_API_KEY', 'FREEGG_API_KEY', 'EXOSAI_API_KEY')) {
+                    'XINGCHI_ANTHROPIC_API_KEY', 'FREEGG_API_KEY', 'EXOSAI_API_KEY', 'OPENMINDS_API_KEY')) {
     $val = [Environment]::GetEnvironmentVariable($name)
     if ([string]::IsNullOrWhiteSpace($val)) {
         $val = [Environment]::GetEnvironmentVariable($name, 'User')

@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 1.17.0 - 2026-12-16
+
+### Added
+
+- OpenMinds provider namespace at `/openminds/v1` with `OPENMINDS_API_KEY` fallback, `/openminds/<model>` picker routing, dashboard discovery, and model-sync destinations for OpenCode and OMO. Chat Completions are converted locally to OpenMinds' streaming-only Responses API; non-streaming chat clients receive one buffered JSON completion.
+- OpenMinds model catalogs join the `sync_models.py` automation alongside the primary, Xingchi, FreeGG, and ExosAI catalogs.
+
+### Fixed
+
+- Model synchronization retries the local health check for up to 30 seconds on transport failures, so a scheduled run no longer fails outright while the proxy worker is restarting.
+- The terminal dashboard no longer freezes after opening the Models view. Provider labels are derived from the discovery catalog, the Models view accepts provider keys `1`-`6`, and the monitor loop logs render, probe, and input faults to `logs/proxy.log` instead of exiting without a trace.
+
+### Upgrade notes
+
+Keep `.env` and restart the proxy worker. The OpenMinds namespace is inert until `OPENMINDS_API_KEY` is set or a client sends its own OpenMinds key. Check that `/_health` reports version `1.17.0`.
+See the [release notes](docs/releases/v1.17.0.md#upgrade).
 
 ## 1.16.0 - 2026-12-14
 

@@ -88,6 +88,12 @@ POST_PATHS = frozenset({
 XINGCHI_PREFIX = "/xingchi"
 FREEGG_PREFIX = "/freegg"
 EXOSAI_PREFIX = "/exosai"
+OPENMINDS_PREFIX = "/openminds"
+OPENMINDS_POST_PATHS = frozenset({
+    "/v1/responses", "/v1/responses/compact",
+    "/v1/messages", "/v1/messages/count_tokens",
+})
+OPENMINDS_GEMINI_ACTIONS = frozenset({"generateContent", "streamGenerateContent", "countTokens"})
 EXOSAI_POST_PATHS = frozenset({
     "/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/images/generations",
 })
@@ -144,6 +150,28 @@ def _newapi_allowed_methods(path: str, prefix: str) -> frozenset[str]:
         if separator and _XINGCHI_MODEL_RE.fullmatch(model) and action in {
             "generateContent", "streamGenerateContent", "embedContent", "batchEmbedContents",
         }:
+            return frozenset({"POST"})
+    return frozenset()
+
+
+def openminds_upstream_path(path: str) -> str:
+    """Map the isolated OpenMinds namespace to its native routes."""
+    return _newapi_upstream_path(path, OPENMINDS_PREFIX)
+
+
+def _openminds_allowed_methods(path: str) -> frozenset[str]:
+    # OpenMinds exposes only model discovery plus its Codex/Claude/Gemini
+    # generation surfaces. Chat Completions is a local conversion facade
+    # (never forwarded as Chat); embeddings, media, and single-model
+    # lookups are rejected upstream and are not forwarded.
+    upstream_path = openminds_upstream_path(path)
+    if upstream_path in ("/v1/models", "/v1beta/models"):
+        return frozenset({"GET"})
+    if upstream_path in OPENMINDS_POST_PATHS or upstream_path == "/v1/chat/completions":
+        return frozenset({"POST"})
+    if upstream_path.startswith("/v1beta/models/"):
+        model, separator, action = upstream_path[len("/v1beta/models/"):].partition(":")
+        if separator and _XINGCHI_MODEL_RE.fullmatch(model) and action in OPENMINDS_GEMINI_ACTIONS:
             return frozenset({"POST"})
     return frozenset()
 
@@ -223,6 +251,8 @@ def _sub2api_allowed_methods(path: str, prefix: str) -> frozenset[str]:
 def allowed_methods(path: str) -> frozenset[str]:
     if path.startswith(EXOSAI_PREFIX + "/"):
         return _exosai_allowed_methods(path)
+    if path.startswith(OPENMINDS_PREFIX + "/"):
+        return _openminds_allowed_methods(path)
     if path.startswith(FREEGG_PREFIX + "/"):
         return _newapi_allowed_methods(path, FREEGG_PREFIX)
     if path.startswith(XINGCHI_PREFIX + "/"):
@@ -266,7 +296,7 @@ class ProxyRequestGuard:
         if path in ("/_health", "/_stats"):
             await self._handle_request(scope, receive, send, methods)
             return
-        provider = (next((prefix[1:] for prefix in (XINGCHI_PREFIX, FREEGG_PREFIX, EXOSAI_PREFIX)
+        provider = (next((prefix[1:] for prefix in (XINGCHI_PREFIX, FREEGG_PREFIX, EXOSAI_PREFIX, OPENMINDS_PREFIX)
                           if path.startswith(prefix + "/")), "primary") if methods else "local")
         method = scope.get("method")
         trace = RequestTrace(method if method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"} else "OTHER",

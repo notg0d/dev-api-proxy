@@ -7,7 +7,7 @@ AgentRouter is the default primary upstream. You can configure another compatibl
 
 [Quick start](#installation) · [Client setup](docs/clients.md) · [Provider URLs](#api-routes) · [Diagnostics](#diagnostics) · [Configuration](docs/configuration.md)
 
-**[Release notes for v1.16.0](docs/releases/v1.16.0.md)** · [Published releases](https://github.com/notg0d/dev-api-proxy/releases)
+**[Release notes for v1.17.0](docs/releases/v1.17.0.md)** · [Published releases](https://github.com/notg0d/dev-api-proxy/releases)
 
 ## Installation
 
@@ -128,6 +128,7 @@ Unknown routes return `404`. Incorrect methods return `405`.
 | Xingchi | `http://127.0.0.1:8789/xingchi/v1` | `https://api.xingchiapi.com` |
 | FreeGG | `http://127.0.0.1:8789/freegg/v1` | `https://freegg.app` |
 | ExosAI | `http://127.0.0.1:8789/exosai/v1` | `https://api.exosai.tech` |
+| OpenMinds | `http://127.0.0.1:8789/openminds/v1` | `https://openminds.one` |
 
 The standalone `proxy.py` entry point also defaults to port `8789`. It provides Responses recovery and provider APIs, with buffered passthrough for primary Chat instead of Chat-to-Responses conversion.
 For Anthropic and Gemini clients, see [protocol-specific URLs](docs/providers.md#client-base-urls).
@@ -175,12 +176,21 @@ Use native Chat in OpenCode and OMO. Check for streaming Responses support befor
 Compaction and token-count routes are not exposed for ExosAI.
 See [ExosAI routes and compatibility](docs/providers.md#exosai).
 
+### OpenMinds routes
+
+OpenMinds has its own `/openminds` namespace and `OPENMINDS_API_KEY` fallback.
+It serves only Codex-style Responses, Anthropic Messages, and Gemini generation, and Responses and Messages requests must stream (`"stream": true`); the proxy preserves the upstream `400` for non-streaming native calls.
+Its Chat Completions requests are converted locally to a streaming Responses request, and non-streaming chat clients receive one buffered JSON completion.
+Embeddings, media, audio, input-token counts, and single-model lookups are not exposed.
+See [OpenMinds routes](docs/providers.md#openminds).
+
 ### Chat Completions conversion
 
 | Request path | Behavior |
 | --- | --- |
 | Primary Chat in combined mode | Convert to Responses and use primary recovery |
 | Xingchi or FreeGG Chat | Convert directly to that provider's Responses endpoint |
+| OpenMinds Chat | Convert to a streaming Responses request; buffer one JSON completion when the client did not ask to stream |
 | Xingchi Codex-facade Chat | Convert to `/backend-api/codex/responses` |
 | ExosAI Chat | Keep native Chat Completions and normalize the [output token limit](docs/providers.md#exosai) |
 
@@ -201,6 +211,7 @@ XINGCHI_API_KEY=your-xingchi-key
 # XINGCHI_ANTHROPIC_API_KEY=your-xingchi-claude-key
 FREEGG_API_KEY=your-freegg-key
 EXOSAI_API_KEY=your-exosai-key
+OPENMINDS_API_KEY=your-openminds-key
 ```
 
 Primary forwarding preserves `Authorization` and otherwise tries `CODEX_GATEWAY_API_KEY`, then `AGENTROUTER_API_KEY`.
@@ -230,7 +241,7 @@ Do not expose this gateway as a public service.
 ### OpenCode
 
 Use `~/.config/opencode/opencode.jsonc` for global desktop and CLI provider definitions.
-Use separate provider entries for the primary, Xingchi, FreeGG, and ExosAI routes.
+Use separate provider entries for the primary, Xingchi, FreeGG, ExosAI, and OpenMinds routes.
 The model display name does not change its wire ID or provider URL.
 See [OpenCode setup](docs/clients.md#opencode-desktop-and-cli) and [the example](examples/opencode.jsonc).
 
@@ -243,6 +254,7 @@ ChatGPT desktop can use one gateway connection with provider-qualified model IDs
 | `Xingchi · GPT-6.1 Sol` | `xingchi/gpt-6.1-sol` | `gpt-6.1-sol` on Xingchi |
 | `FreeGG · GPT-6.1 Sol` | `freegg/gpt-6.1-sol` | `gpt-6.1-sol` on FreeGG |
 | `ExosAI · GPT-6.1 Sol` | `exosai/gpt-6.1-sol` | `gpt-6.1-sol` on ExosAI, subject to Responses support |
+| `OpenMinds · GPT-6.1 Sol` | `openminds/gpt-6.1-sol` | `gpt-6.1-sol` on OpenMinds |
 
 The proxy routes these IDs to the selected provider. It does not merely relabel the models.
 Cross-provider choices use that provider's proxy-side key, never the original connection's key.
@@ -359,4 +371,4 @@ Wait for active requests to finish before stopping the proxy.
 Update a clean checkout, preserve `.env`, then restart the selected proxy mode.
 Restart ChatGPT desktop after changing its provider or catalog configuration.
 OpenCode watches configuration files; a config change alone does not require a service restart.
-See [v1.16.0 upgrade notes](docs/releases/v1.16.0.md#upgrade).
+See [v1.17.0 upgrade notes](docs/releases/v1.17.0.md#upgrade).

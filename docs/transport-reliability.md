@@ -153,7 +153,7 @@ Example: a Responses request hits an upstream token limit before client headers:
 
 | Field | Meaning |
 | --- | --- |
-| Provider | The selected relay after model routing: `primary`, `xingchi`, `freegg`, or `exosai`. `local` means no route matched. |
+| Provider | The selected relay after model routing: `primary`, `xingchi`, `freegg`, `exosai`, or `openminds`. `local` means no route matched. |
 | `route`, `routed`, `endpoint` | Client path, changed local path after alias routing (if applicable), and upstream API path. |
 | `status`, `upstream_status` | Downstream HTTP status and last upstream HTTP status, if known. A stream can fail after HTTP `200`. |
 | `mode` | `sse` when the downstream received SSE headers; `http` otherwise. |

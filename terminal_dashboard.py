@@ -220,7 +220,8 @@ class Dashboard:
             self.animations = not self.animations
         elif key == "r":
             self.model_refresh_requested = self.view == "models"
-        elif self.view == "models" and len(key) == 1 and key in "12345":
+        elif self.view == "models" and len(key) == 1 and key in "123456" \
+                and int(key) - 1 < len(self.discovery.providers):
             self.selected_provider = int(key) - 1
             self.scroll, self.model_query = 0, ""
             provider = self.discovery.providers[self.selected_provider]
@@ -242,6 +243,11 @@ class Dashboard:
         if self.view != previous_view:
             self.previous_view = previous_view
             self.view_started_at = time.monotonic()
+
+    def _report_fault(self, label: str, exc: Exception) -> None:
+        """File a dashboard fault; a rendering fault must never kill the TUI."""
+        logging.getLogger("terminal_dashboard").error(
+            "dashboard fault (%s): %s: %s", label, type(exc).__name__, exc)
 
     def sample_traffic(self, now: float) -> None:
         elapsed = now - self.last_sample_at
@@ -268,9 +274,8 @@ class Dashboard:
         if self.view == "models":
             provider = self.discovery.providers[self.selected_provider]
             catalog = self.discovery.catalogs[provider.id]
-            names = ("Primary", "Xingchi", "Xingchi Claude", "FreeGG", "ExosAI")
             model_lines.append("    " + "  ".join(
-                f"{'>' if index == self.selected_provider else ''}{index + 1} {names[index]}"
+                f"{'>' if index == self.selected_provider else ''}{index + 1} {item.name}"
                 for index, item in enumerate(self.discovery.providers)
             ))
             model_lines.extend([f"    {provider.name} | {catalog.state.value} | {len(catalog.models):,} models",
@@ -321,17 +326,36 @@ class Dashboard:
                     self.sample_traffic(now)
                     changed = False
                     if self.interactive:
-                        key = self.keys.read()
+                        try:
+                            key = self.keys.read()
+                        except Exception as exc:
+                            self._report_fault("console input", exc)
+                            key = None
                         if key is not None:
-                            self.handle_key(key, server)
+                            try:
+                                self.handle_key(key, server)
+                            except Exception as exc:
+                                self._report_fault("key handling", exc)
                             changed = True
                     if probe_task is not None and probe_task.done():
-                        await probe_task
+                        try:
+                            await probe_task
+                        except Exception as exc:
+                            self._report_fault("health probe", exc)
                         probe_task = None
                         changed = True
                     for provider_id, task in tuple(model_tasks.items()):
                         if task.done():
-                            await task
+                            try:
+                                await task
+                            except Exception as exc:
+                                self._report_fault(f"model discovery {provider_id}", exc)
+                                catalog = self.discovery.catalogs[provider_id]
+                                if catalog.state == CatalogState.LOADING:
+                                    self.discovery._catalogs[provider_id] = ModelCatalog(
+                                        CatalogState.ERROR, "Discovery failed; R retries the catalog.",
+                                        catalog.models, catalog.updated_at, provider_id,
+                                    )
                             del model_tasks[provider_id]
                             changed = True
                     if self.model_refresh_requested and self.ready and not server.should_exit:
@@ -349,7 +373,10 @@ class Dashboard:
                             self.status = replace(self.status, phase="Unavailable", detail="Startup has not passed its health check; see logs")
                         next_refresh = now + (1.0 if self.ready else 0.25)
                     if now >= next_frame or changed:
-                        self.render()
+                        try:
+                            self.render()
+                        except Exception as exc:
+                            self._report_fault("render", exc)
                         moving = self.animations
                         interval = 1 / 30 if self.interactive and moving else 0.25
                         next_frame = max(next_frame + interval, now + interval / 2)
