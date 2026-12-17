@@ -31,6 +31,30 @@
         "gpt-6.1-sol": { "name": "Xingchi · GPT-6.1 Sol" }
       }
     },
+    "OmniAi": {
+      "name": "OmniAi (local proxy)",
+      "package": "@opencode/ai/providers/openai-compatible/responses",
+      "env": ["OMNIAI_API_KEY"],
+      "settings": {
+        "baseURL": "http://127.0.0.1:8789/omniai/v1",
+        "transport": "http",
+        "encoding": "none"
+      },
+      "headers": { "X-Proxy-Token": "{env:PROXY_AUTH_TOKEN}" },
+      "models": {
+        "gpt-6.1-sol": { "name": "OmniAi · GPT-6.1 Sol" }
+      }
+    },
+    "OmniAi-Anthropic": {
+      "name": "OmniAi Anthropic (local proxy)",
+      "package": "@opencode/ai/providers/anthropic-compatible",
+      "env": ["OMNIAI_API_KEY"],
+      "settings": { "baseURL": "http://127.0.0.1:8789/omniai/v1" },
+      "headers": { "X-Proxy-Token": "{env:PROXY_AUTH_TOKEN}" },
+      "models": {
+        "claude-opus-5": { "name": "OmniAi · Claude Opus 5" }
+      }
+    },
     "FreeGG": {
       "name": "FreeGG (local proxy)",
       "package": "@opencode/ai/providers/openai-compatible/responses",

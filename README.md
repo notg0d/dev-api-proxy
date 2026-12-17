@@ -2,12 +2,12 @@
 
 **A local API gateway for OpenCode, OMO, ChatGPT desktop, Codex, and Claude Code.**
 
-Use one local listener for primary Responses recovery and separate Xingchi, FreeGG, and ExosAI routes.
+Use one local listener for primary Responses recovery and separate Xingchi, OmniAi, FreeGG, ExosAI, OpenMinds, and TurboRouter routes.
 AgentRouter is the default primary upstream. You can configure another compatible server.
 
 [Quick start](#installation) · [Client setup](docs/clients.md) · [Provider URLs](#api-routes) · [Diagnostics](#diagnostics) · [Configuration](docs/configuration.md)
 
-**[Release notes for v1.18.0](docs/releases/v1.18.0.md)** · [Published releases](https://github.com/notg0d/dev-api-proxy/releases)
+**[Release notes for v1.19.0](docs/releases/v1.19.0.md)** · [Published releases](https://github.com/notg0d/dev-api-proxy/releases)
 
 ## Installation
 
@@ -82,7 +82,7 @@ See [client compatibility and scheduling](docs/clients.md#sync-models-from-the-p
 ## What it does
 
 - Accepts Responses requests and, in combined mode, primary Chat Completions requests.
-- Converts primary, Xingchi, and FreeGG Chat Completions requests to Responses.
+- Converts primary, Xingchi, FreeGG, OpenMinds, and TurboRouter Chat Completions requests to Responses.
 - Relays ExosAI Chat, Responses, Anthropic, discovery, and image routes in their native formats.
 - Keeps each native provider's routes, keys, formats, and retry state separate.
 - Adds provider-labelled models to the ChatGPT desktop model picker through a generated catalog.
@@ -126,6 +126,7 @@ Unknown routes return `404`. Incorrect methods return `405`.
 | --- | --- | --- |
 | Primary | `http://127.0.0.1:8789/v1` | `https://agentrouter.org` |
 | Xingchi | `http://127.0.0.1:8789/xingchi/v1` | `https://api.xingchiapi.com` |
+| OmniAi | `http://127.0.0.1:8789/omniai/v1` | `https://sub.omniai.cc` |
 | FreeGG | `http://127.0.0.1:8789/freegg/v1` | `https://freegg.app` |
 | ExosAI | `http://127.0.0.1:8789/exosai/v1` | `https://api.exosai.tech` |
 | OpenMinds | `http://127.0.0.1:8789/openminds/v1` | `https://openminds.one` |
@@ -191,6 +192,12 @@ TurboRouter has its own `/turborouter` namespace and `TURBOROUTER_API_KEY` fallb
 It runs New API, so the proxy exposes the standard Responses, Anthropic Messages, Gemini, Chat, embeddings, media, and audio surfaces, converting Chat Completions to Responses like FreeGG.
 See [TurboRouter routes](docs/providers.md#turborouter).
 
+### OmniAi routes
+
+OmniAi has its own `/omniai` namespace and `OMNIAI_API_KEY` fallback.
+It runs Sub2API, so the proxy exposes the native Responses, Anthropic Messages, Gemini, Chat, embeddings, and image surfaces without Xingchi session filtering. Only its Codex facade converts Chat Completions.
+See [OmniAi routes](docs/providers.md#omniai).
+
 ### Chat Completions conversion
 
 | Request path | Behavior |
@@ -200,6 +207,7 @@ See [TurboRouter routes](docs/providers.md#turborouter).
 | OpenMinds Chat | Convert to a streaming Responses request; buffer one JSON completion when the client did not ask to stream |
 | Xingchi Codex-facade Chat | Convert to `/backend-api/codex/responses` |
 | ExosAI Chat | Keep native Chat Completions and normalize the [output token limit](docs/providers.md#exosai) |
+| OmniAi Chat | Keep native Chat Completions; the `/omniai/codex/v1` facade converts to `/backend-api/codex/responses` |
 
 Converted output includes text, reasoning, and function calls.
 Conversion does not implement every OpenAI API feature.
@@ -216,6 +224,7 @@ Without a client key, each native relay uses only its own configured fallback:
 XINGCHI_API_KEY=your-xingchi-key
 # Optional, for accounts with a separate Claude key:
 # XINGCHI_ANTHROPIC_API_KEY=your-xingchi-claude-key
+OMNIAI_API_KEY=your-omniai-key
 FREEGG_API_KEY=your-freegg-key
 EXOSAI_API_KEY=your-exosai-key
 OPENMINDS_API_KEY=your-openminds-key
@@ -249,7 +258,7 @@ Do not expose this gateway as a public service.
 ### OpenCode
 
 Use `~/.config/opencode/opencode.jsonc` for global desktop and CLI provider definitions.
-Use separate provider entries for the primary, Xingchi, FreeGG, ExosAI, OpenMinds, and TurboRouter routes.
+Use separate provider entries for the primary, Xingchi, OmniAi, FreeGG, ExosAI, OpenMinds, and TurboRouter routes.
 The model display name does not change its wire ID or provider URL.
 See [OpenCode setup](docs/clients.md#opencode-desktop-and-cli) and [the example](examples/opencode.jsonc).
 
@@ -260,6 +269,7 @@ ChatGPT desktop can use one gateway connection with provider-qualified model IDs
 | Picker choice | Wire model sent by the client | Actual upstream model |
 | --- | --- | --- |
 | `Xingchi · GPT-6.1 Sol` | `xingchi/gpt-6.1-sol` | `gpt-6.1-sol` on Xingchi |
+| `OmniAi · GPT-6.1 Sol` | `omniai/gpt-6.1-sol` | `gpt-6.1-sol` on OmniAi |
 | `FreeGG · GPT-6.1 Sol` | `freegg/gpt-6.1-sol` | `gpt-6.1-sol` on FreeGG |
 | `ExosAI · GPT-6.1 Sol` | `exosai/gpt-6.1-sol` | `gpt-6.1-sol` on ExosAI, subject to Responses support |
 | `OpenMinds · GPT-6.1 Sol` | `openminds/gpt-6.1-sol` | `gpt-6.1-sol` on OpenMinds |
@@ -380,4 +390,4 @@ Wait for active requests to finish before stopping the proxy.
 Update a clean checkout, preserve `.env`, then restart the selected proxy mode.
 Restart ChatGPT desktop after changing its provider or catalog configuration.
 OpenCode watches configuration files; a config change alone does not require a service restart.
-See [v1.18.0 upgrade notes](docs/releases/v1.18.0.md#upgrade).
+See [v1.19.0 upgrade notes](docs/releases/v1.19.0.md#upgrade).

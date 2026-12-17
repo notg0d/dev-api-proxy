@@ -111,6 +111,19 @@ class RenderTests(unittest.TestCase):
             render(b'{"limit": 0}', updated)
         self.assertEqual(updated, {})
 
+    def test_opt_in_replacement_is_limited_to_named_metadata_subtree(self):
+        raw = b'{\n  "provider": {"models": {"m": {"variants": [{"id":"old"}, {"id":"stale"}], "keep": 1}}},\n  "note": 2\n}'
+        updated = loads(raw, jsonc=True)
+        updated["provider"]["models"]["m"]["variants"] = [{"id": "low"}]
+        path = ("provider", "models", "m", "variants")
+        rendered = render(raw, updated, jsonc=True, replace_paths={path})
+        self.assertEqual(loads(rendered, jsonc=True), updated)
+        self.assertIn(b'"keep": 1', rendered)
+        self.assertIn(b'"note": 2', rendered)
+        self.assertEqual(render(raw, updated, jsonc=True, replace_paths={path}), rendered)
+        with self.assertRaises(ValueError):
+            render(raw, updated, jsonc=True)
+
     def test_reject_invalid_source_or_update(self):
         for raw in (b'{"a":1,}', b'{"a":1,"a":2}', b'{"a":1e9999}', b'{"a":0}x'):
             with self.subTest(raw=raw), self.assertRaises(ValueError):

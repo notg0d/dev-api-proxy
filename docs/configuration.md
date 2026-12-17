@@ -31,6 +31,8 @@ Configure client credentials separately or use proxy-side fallbacks for provider
 | `XINGCHI_API_KEY` | Empty | Default Xingchi fallback, including Responses and Chat |
 | `XINGCHI_ANTHROPIC_API_KEY` | Empty | Preferred Xingchi fallback for Messages, token counts, and the Antigravity model catalog |
 | `XINGCHI_USER_AGENT` | Empty | Optional Xingchi `User-Agent` override outside Anthropic Messages; empty preserves the caller's value |
+| `OMNIAI_UPSTREAM` | `https://sub.omniai.cc` | OmniAi server; optional trailing `/v1` is normalized |
+| `OMNIAI_API_KEY` | Empty | OmniAi fallback only; use an OmniAi Bearer key |
 | `FREEGG_UPSTREAM` | `https://freegg.app` | FreeGG server; optional trailing `/v1` is normalized |
 | `FREEGG_API_KEY` | Empty | FreeGG fallback only |
 | `EXOSAI_UPSTREAM` | `https://api.exosai.tech` | ExosAI API server; optional trailing `/v1` is normalized |
@@ -153,7 +155,7 @@ Other settings retain their existing parsing behavior; do not assume every numer
 | `OPENROUTER_REWRITE_MAX_TIME_S` | `60` | Overall rewrite budget per rejection in seconds |
 
 This applies only to the primary Responses path and to Chat requests translated onto it.
-Native Xingchi, FreeGG, ExosAI, OpenMinds, and TurboRouter relays are not rewritten, and a rejection after partial
+Native Xingchi, OmniAi, FreeGG, ExosAI, OpenMinds, and TurboRouter relays are not rewritten, and a rejection after partial
 streamed output is never replayed.
 Attempt `0` rephrases only the last user message; later attempts widen to all user messages
 and increase abstraction. System, developer, assistant, and tool-output items are left

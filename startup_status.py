@@ -306,19 +306,20 @@ def build_dashboard(
                 add(sessions[0].tps_label)
             add(f"Listen       {base_url}")
             add("APIs         Responses + Chat" if mode == "combined" else "API          Responses")
-            add("Providers    Xingchi / FreeGG / ExosAI / OpenMinds / TurboRouter")
+            add("Providers    Xingchi / OmniAi / FreeGG / ExosAI / OpenMinds / TurboRouter")
             add(f"Uptime       {uptime}")
             add(f"Requests     {status.requests:,}  Active       {status.active:,}")
             add(f"Retries      {status.retries:,}  HTTP errors {status.errors:,}")
         else:
+            routes_text = "Routes /xingchi/v1, /omniai/v1, /freegg/v1, /exosai/v1, /openminds/v1, /turborouter/v1"
             overview = ["Overview", f"Requests     {status.requests:,}    Active       {status.active:,}    Uptime {uptime}",
                 f"Retries   {status.retries:,}     HTTP errors  {status.errors:,}",
                 "Primary API  Responses + Chat Completions" if mode == "combined" else "Primary API  Responses",
-                "Routes /xingchi/v1, /freegg/v1, /exosai/v1, /openminds/v1, /turborouter/v1"]
+                routes_text]
             if columns >= 110 and rows >= 32:
                 left_width = max(_cell_width(line) for line in overview) + 4
                 routes = ["Routes / active requests"]
-                for index, provider in enumerate(("primary", "xingchi", "freegg", "exosai", "openminds", "turborouter")):
+                for index, provider in enumerate(("primary", "xingchi", "omniai", "freegg", "exosai", "openminds", "turborouter")):
                     count = sum(session.provider == provider for session in sessions)
                     track = (_motion_ribbon(10, motion_time + index, terminal.unicode) if count and animations
                              else ("─" if terminal.unicode else "-") * 10)
@@ -328,7 +329,8 @@ def build_dashboard(
             else:
                 for index, line in enumerate(overview):
                     add(line, bold if index == 0 else "")
-            add()
+            if _cell_width(routes_text) <= inner:
+                add()
             latest = activity[-1] if activity else 0.0
             plot_height = 4 if capacity >= 20 else 2 if capacity >= 16 else 1
             plot, peak, mean, measured_peak = _traffic_plot(activity, activity_durations, width=max(1, inner - 8),
@@ -372,8 +374,8 @@ def build_dashboard(
         add(f"Status       {status.phase}")
         add(f"Health       {base_url}/_health")
         add("Identity     verified" if status.phase == "Ready" else "Identity     unverified")
-        add("APIs         Responses + Chat Completions" if mode == "combined" else "API          Responses")
-        add("Providers    Xingchi / FreeGG / ExosAI / OpenMinds / TurboRouter" if columns < 60 else "Routes /xingchi/v1, /freegg/v1, /exosai/v1, /openminds/v1, /turborouter/v1")
+        add(("APIs         Responses + Chat" if columns < 60 else "APIs         Responses + Chat Completions") if mode == "combined" else "API          Responses")
+        add("Providers    Xingchi / OmniAi / FreeGG / ExosAI / OpenMinds / TurboRouter" if columns < 60 else "Routes /xingchi/v1, /omniai/v1, /freegg/v1, /exosai/v1, /openminds/v1, /turborouter/v1")
         add(f"Uptime       {uptime}")
         if rows >= 22:
             add("Checks the local listener; provider availability is not tested.", muted)

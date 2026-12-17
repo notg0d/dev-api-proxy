@@ -93,7 +93,7 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         output = io.StringIO()
         with patch.dict(os.environ, {"PROXY_AUTH_TOKEN": "local-fixture", "EXOSAI_API_KEY": "upstream-fixture"}), redirect_stdout(output):
             result = await sync.discover(ORIGIN, transport=httpx.MockTransport(handler))
-        self.assertCountEqual(paths, ["/_health", *sync.ROUTES.values()])
+        self.assertCountEqual(paths, ["/_health", *sync.ROUTES.values(), "/exosai/v1/catalog"])
         self.assertEqual(result, {"exosai": {FREE["id"]: FREE}})
         self.assertNotIn("private-error", output.getvalue())
         self.assertNotIn("fixture", output.getvalue())
@@ -155,6 +155,58 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CompatibilityTests(unittest.TestCase):
+    def test_existing_models_refresh_context_effort_and_preserve_custom_settings(self):
+        model = {"name": "existing", "limit": {"context": 200000, "output": 32000},
+                 "variants": [{"id": "custom", "body": {"tier": "fast"}},
+                              {"id": "low", "settings": {"reasoningEffort": "low"}},
+                              {"id": "max", "settings": {"reasoningEffort": "max"}}],
+                 "capabilities": {"tools": True}}
+        config = opencode("OpenMinds", "/openminds/v1", "openai-compatible/responses", {"gpt-6.1-sol": model})
+        catalogs = {"openminds": {"gpt-6.1-sol": {"id": "gpt-6.1-sol", "context_length": 1050000,
+                     "reasoning_efforts": ["low", "high"]}}}
+        self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 0)
+        self.assertEqual(model["limit"]["context"], 1050000)
+        self.assertEqual(model["capabilities"], {"tools": True,
+                         "reasoning": {"supported": True, "effort": ["low", "high"]}})
+        self.assertEqual(model["variants"], [{"id": "custom", "body": {"tier": "fast"}}])
+        self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 0)
+        self.assertEqual(model["limit"]["context"], 1050000)
+
+    def test_provider_context_precedes_reference_and_max_is_not_default(self):
+        row = {"id": GPT, "context_length": 300000, "max_context_window": 872000}
+        self.assertEqual(sync._context_window(GPT, row, {"limit": {"context": 1050000}}), 300000)
+        self.assertEqual(sync._context_window(GPT, {"id": GPT, "max_context_window": 872000}, {}), 0)
+
+    def test_reference_catalog_uses_exact_known_model_metadata(self):
+        payload = {"openai": {"models": {"gpt-6.1-sol": {
+            "limit": {"context": 1050000, "input": 922000}, "reasoning": True,
+            "reasoning_options": [{"type": "effort", "values": ["low", "high"]}]}}}}
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+        result = asyncio.run(sync.reference_catalog(transport=transport))
+        self.assertEqual(result["gpt-6.1-sol"]["limit"]["context"], 1050000)
+        self.assertEqual(sync._reasoning_metadata(GPT, {}, result["gpt-6.1-sol"]),
+                         {"supported": True, "effort": ["low", "high"]})
+
+    def test_metadata_only_exosai_catalog_refreshes_paid_models_without_adding(self):
+        config = opencode("ExosAI", "/exosai/v1", "openai-compatible",
+                          {"paid-model": {"name": "saved", "limit": {"context": 200000}}})
+        catalogs = {"exosai": {}, "exosai-all": {"paid-model": {
+            "id": "paid-model", "context_length": 777777, "capabilities": {"reasoning": True}}}}
+        self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 0)
+        models = config["providers"]["ExosAI"]["models"]
+        self.assertEqual(list(models), ["paid-model"])
+        self.assertEqual(models["paid-model"]["limit"]["context"], 777777)
+        self.assertEqual(models["paid-model"]["capabilities"]["reasoning"], {"supported": True})
+
+    def test_picker_refreshes_stale_metadata_on_existing_choices(self):
+        catalogs = sources()
+        config = {"models": [{"slug": "xingchi/" + GPT, "priority": 7,
+                              "context_window": 100000, "supported_reasoning_levels": []}]}
+        self.assertGreaterEqual(sync.update_picker(config, catalogs), 0)
+        item = next(model for model in config["models"] if model["slug"] == "xingchi/" + GPT)
+        self.assertEqual(item["context_window"], TEMPLATE["context_window"])
+        self.assertEqual(item["supported_reasoning_levels"], TEMPLATE["supported_reasoning_levels"])
+
     def test_exosai_filters_on_billing_and_chat_support_not_id(self):
         rows = [FREE, FREE, {**FREE, "id": "paid:free", "access": {"billing_mode": "metered"}},
                 {**FREE, "id": "offline", "maintenance": True}, {**FREE, "id": "old", "deprecated": True},
@@ -184,7 +236,7 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 1)
         model = providers["Xingchi"]["models"][GPT]
         self.assertEqual(model["limit"]["context"], 272000)
-        self.assertEqual([v["id"] for v in model["variants"]], ["high"])
+        self.assertEqual(model["capabilities"]["reasoning"], {"supported": True, "effort": ["high"]})
         for name in ("ExosAI", "FreeGG", "Other", "Primary"):
             self.assertEqual(providers[name]["models"], {})
         catalogs["freegg"][GPT]["supported_endpoint_types"].append("openai-response")
@@ -279,6 +331,18 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIn("gpt-6.1-sol", config["providers"]["TurboRouter"]["models"])
         self.assertIn("claude-opus-5", config["providers"]["TurboRouter-Anthropic"]["models"])
         self.assertTrue(config["providers"]["TurboRouter"]["models"]["gpt-6.1-sol"]["name"].startswith("TurboRouter · "))
+        self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 0)
+
+    def test_omniai_responses_and_anthropic_destinations(self):
+        row = {"id": "gpt-6.1-sol", "display_name": "GPT-6.1 Sol", "context_length": 320000}
+        claude = {"id": "claude-opus-5", "display_name": "Claude Opus 5"}
+        catalogs = {"omniai": {"gpt-6.1-sol": row, "claude-opus-5": claude}}
+        config = opencode("OmniAi", "/omniai/v1", "openai-compatible/responses")
+        config["providers"].update(opencode("OmniAi-Anthropic", "/omniai", "anthropic-compatible")["providers"])
+        self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 2)
+        self.assertIn("gpt-6.1-sol", config["providers"]["OmniAi"]["models"])
+        self.assertIn("claude-opus-5", config["providers"]["OmniAi-Anthropic"]["models"])
+        self.assertTrue(config["providers"]["OmniAi"]["models"]["gpt-6.1-sol"]["name"].startswith("OmniAi · "))
         self.assertEqual(sync.update_agents(config, catalogs, omo=False, origin=ORIGIN), 0)
 
     def test_turborouter_chat_destination(self):

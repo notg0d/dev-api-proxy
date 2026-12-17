@@ -1,4 +1,4 @@
-"""Add compatible models from a loopback dev-api-proxy to existing client configurations."""
+"""Add compatible models and refresh limits and efforts in existing local clients."""
 
 from __future__ import annotations
 
@@ -40,6 +40,10 @@ ANTIGRAVITY = "xingchi/antigravity/"
 LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]*(?:/[a-zA-Z0-9][a-zA-Z0-9_.+-]*)?(?::[a-zA-Z0-9._-]+)?")
 GPT = re.compile(r"(?:gpt-[0-9][a-z0-9.-]*|o[1-9][a-z0-9.-]*)")
+REFERENCE_URL = "https://models.dev/api.json"
+# Use the originating vendor's metadata, not an arbitrary gateway's reduced limits.
+REFERENCE_PROVIDERS = ("openai", "anthropic", "google", "deepseek", "zai", "xai",
+                       "moonshotai", "minimax", "qwen", "mistral", "openrouter")
 Catalog = dict[str, dict]
 Catalogs = dict[str, Catalog]
 
@@ -50,6 +54,168 @@ def _object(value) -> dict:
 
 def _positive(value, default: int) -> int:
     return value if type(value) is int and 0 < value <= 100_000_000 else default
+
+
+def _context_window(key: str, row: dict, metadata: dict) -> int:
+    for candidate in (row.get("context_length"), row.get("context_window"),
+                      row.get("contextWindow"), metadata.get("context_window"),
+                      metadata.get("contextWindow"), _object(metadata.get("limit")).get("context")):
+        value = _positive(candidate, 0)
+        if value:
+            return value
+    return 0
+
+
+def _catalog_model_id(value: str) -> str:
+    value = value.lower().rsplit("/", 1)[-1].removesuffix(":free")
+    if value.startswith("claude-"):
+        value = re.sub(r"-(?:low|medium|high|thinking)$", "", value)
+    return re.sub(r"(claude-(?:opus|sonnet|haiku|fable|mythos))-(\d+)-(\d+)", r"\1-\2.\3", value)
+
+
+async def reference_catalog(*, transport=None) -> Catalog:
+    """Read public model metadata; an unavailable reference never blocks local sync."""
+    try:
+        async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=20, transport=transport) as client:
+            buf = bytearray()
+            async with client.stream("GET", REFERENCE_URL, headers={"Accept": "application/json"}) as response:
+                response.raise_for_status()
+                async for chunk in response.aiter_bytes():
+                    if len(buf) + len(chunk) > 12 * 1024 * 1024:
+                        raise ValueError("Oversized public model catalog")
+                    buf.extend(chunk)
+            payload = client_json.loads(bytes(buf))
+    except (httpx.HTTPError, ValueError, RecursionError):
+        print("Reference model metadata unavailable; unknown limits and efforts stay unchanged")
+        return {}
+    result = {}
+    for provider_id in REFERENCE_PROVIDERS:
+        for model_id, row in _object(_object(payload.get(provider_id)).get("models")).items():
+            if not isinstance(model_id, str) or not isinstance(row, dict):
+                continue
+            row = {**row, "__provider__": provider_id}
+            ids = (model_id, row.get("canonical_model_id", ""))
+            for candidate in ids:
+                if isinstance(candidate, str) and candidate:
+                    result.setdefault(_catalog_model_id(candidate), row)
+    return result
+
+
+def _reference_metadata(key: str, sources: Catalogs, provider: str = "") -> dict:
+    reference = sources.get("__reference__", {})
+    row = _object(reference.get(_catalog_model_id(key)))
+    # Effort-encoded Claude aliases are separate gateway products. Only their
+    # base context is a useful reference; do not offer controls on a fixed preset.
+    if re.search(r"-(?:low|medium|high|thinking)$", key) and key.startswith("claude-"):
+        return {"limit": _object(row.get("limit"))}
+    return row
+
+
+def _reasoning_metadata(key: str, row: dict, metadata: dict) -> dict | None:
+    supported = _object(row.get("capabilities")).get("reasoning")
+    if supported is False:
+        return {"supported": False}
+    levels = row.get("reasoning_efforts")
+    if isinstance(levels, list):
+        return {"supported": True, "effort": [value for value in LEVELS if value in levels]}
+    levels = metadata.get("supported_reasoning_levels")
+    if isinstance(levels, list):
+        levels = [_object(v).get("effort") for v in levels]
+        return {"supported": True, "effort": [value for value in LEVELS if value in levels]}
+    options = metadata.get("reasoning_options")
+    levels = []
+    if isinstance(options, list):
+        effort = next((_object(option).get("values") for option in options
+                       if _object(option).get("type") == "effort"), None)
+        toggle = any(_object(option).get("type") == "toggle" for option in options)
+        if isinstance(effort, list):
+            levels = [value for value in LEVELS if value in effort]
+        if effort is not None or toggle:
+            result = {"supported": True}
+            if levels:
+                result["effort"] = levels
+            if toggle:
+                result["toggle"] = True
+            return result
+    if supported is True or type(metadata.get("reasoning")) is bool:
+        return {"supported": supported is True or metadata.get("reasoning") is True}
+    return None
+
+
+def _standard_variant(value: dict) -> bool:
+    """Identify sync-owned effort-only presets, never richer custom presets."""
+    return (value.get("id") in LEVELS and set(value) <= {"id", "settings"}
+            and _object(value.get("settings")) in ({}, {"reasoningEffort": value["id"]}))
+
+
+def _set_model_metadata(models: dict | list, key: str, row: dict, metadata: dict,
+                        *, omo: bool, legacy: bool, upstream: str = "") -> bool:
+    if isinstance(models, list):
+        target = next((item for item in models if item.get("id") == key
+                       or (upstream and item.get("upstreamModelId") == upstream)), None)
+    else:
+        target = models.get(key)
+    if not isinstance(target, dict):
+        return False
+    changed = False
+    context = _context_window(key, row, metadata)
+    if context:
+        if omo:
+            changed |= target.get("contextWindow") != context
+            target["contextWindow"] = context
+        else:
+            limit = target.setdefault("limit", {})
+            if isinstance(limit, dict):
+                changed |= limit.get("context") != context
+                limit["context"] = context
+                input_limit = _positive(row.get("context_window"),
+                                        _positive(_object(metadata.get("limit")).get("input"), 0))
+                if input_limit and input_limit < context:
+                    changed |= limit.get("input") != input_limit
+                    limit["input"] = input_limit
+    reasoning = _reasoning_metadata(key, row, metadata)
+    if reasoning and omo:
+        level_map = {("off" if level == "none" else level): level
+                     for level in reasoning.get("effort", [])}
+        changed |= target.get("reasoning") != reasoning["supported"]
+        changed |= target.get("thinkingLevelMap") != level_map
+        target["reasoning"] = reasoning["supported"]
+        if level_map:
+            target["thinkingLevelMap"] = level_map
+        elif target.get("reasoning") is False and isinstance(target.get("thinkingLevelMap"), dict):
+            changed |= bool(target["thinkingLevelMap"])
+            target["thinkingLevelMap"] = {}
+    elif reasoning and not legacy:
+        capabilities = target.setdefault("capabilities", {})
+        if isinstance(capabilities, dict):
+            changed |= capabilities.get("reasoning") != reasoning
+            capabilities["reasoning"] = reasoning
+            if isinstance(target.get("variants"), list):
+                variants = [v for v in target["variants"] if not (
+                    isinstance(v, dict) and _standard_variant(v))]
+                changed |= variants != target["variants"]
+                target["variants"] = variants
+    elif reasoning and legacy and isinstance(target.get("variants", {}), dict):
+        variants = target.get("variants", {})
+        custom = {k: v for k, v in variants.items() if k not in LEVELS or v not in (
+            {}, {"options": {"reasoningEffort": k}})}
+        for level in reasoning.get("effort", []):
+            custom.setdefault(level, {})
+        changed |= variants != custom
+        target["variants"] = custom
+    return changed
+
+
+def _metadata_catalog(payload: dict) -> Catalog:
+    rows = payload.get("data")
+    if not isinstance(rows, list) or len(rows) > ModelDiscovery.MAX_MODELS:
+        raise ValueError("Invalid metadata list")
+    result = {}
+    for row in rows:
+        key = _object(row).get("id")
+        if isinstance(key, str) and len(key) <= 96 and MODEL_ID.fullmatch(key):
+            result[key] = row
+    return result
 
 
 def _eligible(provider: str, row: dict) -> bool:
@@ -135,7 +301,16 @@ async def discover(origin: str, *, transport=None) -> Catalogs:
                 return {}
 
         results = await asyncio.gather(*(fetch(key, path) for key, path in ROUTES.items()))
-        return {key: rows for key, rows in zip(ROUTES, results) if rows}
+        catalogs = {key: rows for key, rows in zip(ROUTES, results) if rows}
+        try:
+            rows = _metadata_catalog(await asyncio.wait_for(read("/exosai/v1/catalog", headers, 25), 25))
+            if rows:
+                catalogs["exosai-all"] = rows
+            print(f"exosai-all  {len(rows)} metadata entries" if rows else "exosai-all  skipped empty catalog")
+        except (ValueError, RecursionError, httpx.HTTPError, asyncio.TimeoutError) as exc:
+            reason = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+            print(f"exosai-all  skipped unavailable catalog ({reason})")
+        return catalogs
 
 
 def _responses(provider: str, row: dict) -> bool:
@@ -166,22 +341,28 @@ def _model(key: str, row: dict, metadata: dict, *, provider: str, omo: bool, leg
     label = PROVIDER_LABELS.get(provider, "Xingchi" if provider == "xingchi-anthropic" else "Primary")
     name = f"{label} · {name}"
     if legacy:
-        return {"name": name}
+        model = {"name": name}
+        context = _context_window(key, row, metadata)
+        if context:
+            model["limit"] = {"context": context, "output": min(32_000, context,
+                                                                  _positive(row.get("max_output_tokens"), 32_000))}
+        reasoning_metadata = _reasoning_metadata(key, row, metadata)
+        if reasoning_metadata and reasoning_metadata.get("effort"):
+            model["variants"] = {level: {} for level in reasoning_metadata["effort"]}
+        return model
     caps = _object(row.get("capabilities"))
-    context = _positive(row.get("context_length"), _positive(metadata.get("context_window"), 200_000))
+    context = _context_window(key, row, metadata) or 200_000
     output = min(32_000, context, _positive(row.get("max_output_tokens"), 32_000))
     inputs = ["text"]
     if caps.get("images") is True or claude or "image" in (metadata.get("input_modalities") or []):
         inputs.append("image")
-    levels = row.get("reasoning_efforts")
-    if not isinstance(levels, list):
-        levels = [_object(v).get("effort") for v in metadata.get("supported_reasoning_levels", [])]
-    levels = [v for v in LEVELS if v in levels]
-    reasoning = caps.get("reasoning") is True or bool(levels)
+    reasoning_metadata = _reasoning_metadata(key, row, metadata)
+    reasoning = _object(reasoning_metadata).get("supported") is True
+    levels = _object(reasoning_metadata).get("effort", [])
     if omo:
         model = {"id": key, "name": name, "contextWindow": context, "maxTokens": output, "input": inputs}
-        if reasoning:
-            model["reasoning"] = True
+        if reasoning_metadata:
+            model["reasoning"] = reasoning
         if levels:
             model["thinkingLevelMap"] = {("off" if v == "none" else v): v if v in levels else None for v in LEVELS}
         return model
@@ -194,8 +375,8 @@ def _model(key: str, row: dict, metadata: dict, *, provider: str, omo: bool, leg
             if levels:
                 capabilities["reasoning"] = {"supported": True, "effort": levels}
         model["capabilities"] = capabilities
-    elif levels:
-        model["variants"] = [{"id": v, "settings": {"reasoningEffort": v}} for v in levels]
+    if reasoning_metadata:
+        model.setdefault("capabilities", {})["reasoning"] = reasoning_metadata
     return model
 
 
@@ -211,7 +392,7 @@ def _add(models: dict | list, key: str, model: dict, upstream: str = "") -> bool
     return True
 
 
-def _add_sdk(models: dict | list, rows: Catalog, origin: str, omo: bool) -> int:
+def _add_sdk(models: dict | list, rows: Catalog, origin: str, omo: bool, sources: Catalogs) -> int:
     # Only extend an existing local Claude Code integration. Do not clone a user's auth fields.
     if omo:
         ready = any(r.get("api") == "claude-sdk-oauth" and r.get("baseUrl") == origin
@@ -234,7 +415,34 @@ def _add_sdk(models: dict | list, rows: Catalog, origin: str, omo: bool) -> int:
                      "baseUrl": origin, "contextWindow": 200_000, "maxTokens": 32_000, "input": ["text", "image"]}
         else:
             model = {"modelID": upstream, "name": name, "settings": {"baseURL": origin, "authToken": "local-proxy"},
-                     "headers": {"X-Proxy-Model-Routing": "1"}}
+                      "headers": {"X-Proxy-Model-Routing": "1"}}
+        metadata = _reference_metadata(key, sources)
+        codex_metadata = sources.get("codex", {}).get(key, {})
+        if codex_metadata:
+            metadata = {**metadata, **codex_metadata}
+        context = _context_window(key, row, metadata)
+        if context:
+            if omo:
+                model["contextWindow"] = context
+            else:
+                model["limit"] = {"context": context}
+        existing_key = alias if not isinstance(models, list) else None
+        if isinstance(models, list):
+            existing = next((item for item in models if item.get("id") == alias
+                             or item.get("upstreamModelId") == upstream), None)
+            if existing is not None:
+                existing_key = existing.get("id", alias)
+        if isinstance(existing_key, str):
+            _set_model_metadata(models, existing_key, {**row, **codex_metadata}, metadata,
+                                omo=omo, legacy=False, upstream=upstream)
+        reasoning = _reasoning_metadata(key, {**row, **codex_metadata}, metadata)
+        if reasoning and not omo:
+            model["capabilities"] = {"reasoning": reasoning}
+        elif reasoning and omo:
+            model["reasoning"] = reasoning["supported"]
+            if reasoning.get("effort"):
+                model["thinkingLevelMap"] = {("off" if level == "none" else level): level
+                                              for level in reasoning["effort"]}
         count += _add(models, alias, model, upstream)
     return count
 
@@ -266,6 +474,8 @@ _DESTINATIONS = {
     "FreeGG": ("freegg", "responses", "/freegg/v1"),
     "FreeGG-Anthropic": ("freegg", "messages", "/freegg"),
     "Xingchi": ("xingchi", "responses", "/xingchi/v1"),
+    "OmniAi": ("omniai", "responses", "/omniai/v1"),
+    "OmniAi-Anthropic": ("omniai", "messages", "/omniai"),
     "Xingchi-Anthropic": ("xingchi-anthropic", "messages", ""),
     "ExosAI": ("exosai", "chat", "/exosai/v1"),
     "OpenMinds": ("openminds", "responses", "/openminds/v1"),
@@ -317,13 +527,11 @@ def update_agents(config: dict, sources: Catalogs, *, omo: bool, origin: str, re
             if not all(isinstance(m, dict) for m in (models if omo else models.values())):
                 raise ValueError("Invalid model definitions")
             if name == ("anthropic-subscription" if omo else "claude-agent") and not legacy:
-                added += _add_sdk(models, sources.get("xingchi-anthropic", {}), origin, omo)
+                added += _add_sdk(models, sources.get("xingchi-anthropic", {}), origin, omo, sources)
                 continue
             if name not in _DESTINATIONS:
                 continue
             provider, api, path = _DESTINATIONS[name]
-            if provider not in sources:
-                continue
             adapter = definition.get("api" if omo else "npm" if legacy else "package")
             if adapter != _ADAPTERS[api][1 if omo else 2 if legacy else 0]:
                 continue
@@ -334,19 +542,34 @@ def update_agents(config: dict, sources: Catalogs, *, omo: bool, origin: str, re
             if provider == "xingchi-anthropic" and _object(definition.get("headers")).get("X-Proxy-Model-Routing") != "1":
                 continue
             if repair and not legacy:
-                _repair(definition, models, provider, omo, sources[provider])
-            for key, row in sources[provider].items():
+                _repair(definition, models, provider, omo, sources.get(provider, {}))
+            rows = {**sources.get("exosai-all", {}), **sources.get(provider, {})} if provider == "exosai" else sources.get(provider, {})
+            entries = [(item.get("id"), item) for item in models] if omo else list(models.items())
+            for local_key, target in entries:
+                key = target.get("upstreamModelId" if omo else "modelID", local_key)
+                if isinstance(key, str) and key.startswith(ANTIGRAVITY) and provider == "xingchi-anthropic":
+                    key = key.removeprefix(ANTIGRAVITY)
+                if not isinstance(key, str):
+                    continue
+                row = rows.get(key, {"id": key})
+                metadata = _reference_metadata(key, sources, provider)
+                if provider == "xingchi":
+                    metadata = {**metadata, **sources.get("codex", {}).get(key, {})}
+                _set_model_metadata(models, local_key, row, metadata, omo=omo, legacy=legacy)
+            for key, row in sources.get(provider, {}).items():
                 if not _compatible(provider, api, row):
                     continue
                 metadata = sources.get("codex", {}).get(key, {}) if provider == "xingchi" else {}
+                if not metadata:
+                    metadata = _reference_metadata(key, sources, provider)
                 # A bare Xingchi ID has no limits or reasoning metadata. Wait for
                 # the full catalog so an outage cannot lock in a partial entry.
                 if provider == "xingchi" and not metadata and not _positive(row.get("context_length"), 0):
                     continue
+                upstream = ANTIGRAVITY + key if provider == "xingchi-anthropic" else ""
+                _set_model_metadata(models, key, row, metadata, omo=omo, legacy=legacy, upstream=upstream)
                 model = _model(key, row, metadata, provider=provider, omo=omo, legacy=legacy)
-                upstream = ""
                 if provider == "xingchi-anthropic":
-                    upstream = ANTIGRAVITY + key
                     model["upstreamModelId" if omo else "modelID"] = upstream
                 added += _add(models, key, model, upstream)
     return added
@@ -376,6 +599,21 @@ def update_picker(config: dict, sources: Catalogs) -> int:
     priority = max((m.get("priority", -1) for m in models if type(m.get("priority")) is int), default=-1) + 1
     priority = max(priority, len(models))
     templates = sources.get("codex", {})
+    for item in models:
+        slug = item["slug"]
+        if "/" in slug:
+            provider, key = slug.split("/", 1)
+            current = sources.get(provider, {}).get(key)
+        else:
+            key = slug
+            current = templates.get(key)
+        template = templates.get(key.removesuffix(":free") if isinstance(key, str) else "")
+        if not current or not template:
+            continue
+        for field in ("context_window", "supported_reasoning_levels", "input_modalities", "output_modalities",
+                      "max_output_tokens", "reasoning", "modalities", "limit", "capabilities"):
+            if field in template and item.get(field) != template[field]:
+                item[field] = template[field]
     for provider in PROVIDER_LABELS:
         for key, row in sources.get(provider, {}).items():
             slug = f"{provider}/{key}"
@@ -516,7 +754,26 @@ def sync(home: Path, sources: Catalogs, *, origin: str = ORIGIN, apply: bool = F
                 if jsonc:
                     _report_exosai(config, sources.get("exosai", {}))
                 count = update_agents(config, sources, omo=client == "OMO", origin=origin, repair=repair)
-            updated = client_json.render(raw, config, jsonc=jsonc)
+            replace_paths = []
+            for section in ("providers", "provider"):
+                for name, definition in _object(config.get(section)).items():
+                    models = _object(definition).get("models", {})
+                    entries = enumerate(models) if isinstance(models, list) else _object(models).items()
+                    for key, model in entries:
+                        if "variants" in _object(model):
+                            replace_paths.append((section, name, "models", key, "variants"))
+                        if "thinkingLevelMap" in _object(model):
+                            replace_paths.append((section, name, "models", key, "thinkingLevelMap"))
+                        if isinstance(_object(model).get("capabilities"), dict) and \
+                                "reasoning" in model["capabilities"]:
+                            replace_paths.append((section, name, "models", key, "capabilities", "reasoning"))
+            if picker:
+                for index, model in enumerate(config["models"]):
+                    for field in ("supported_reasoning_levels", "input_modalities", "output_modalities",
+                                  "modalities", "capabilities", "limit"):
+                        if field in model:
+                            replace_paths.append(("models", index, field))
+            updated = client_json.render(raw, config, jsonc=jsonc, replace_paths=replace_paths)
             if raw == updated:
                 print(f"{client}  {path.name} unchanged{summary}")
                 continue
@@ -547,6 +804,8 @@ def main(argv=None) -> int:
     except (ValueError, RecursionError, httpx.HTTPError, asyncio.TimeoutError) as exc:
         print(f"Local proxy health or authentication check failed ({type(exc).__name__}). Client files unchanged.")
         return 1
+    sources["__reference__"] = asyncio.run(reference_catalog())
+    print(f"reference  {len(sources['__reference__'])} model metadata entries")
     return sync(Path.home(), sources, origin=origin, apply=args.apply, repair=args.repair)
 
 

@@ -22,12 +22,13 @@ def _encode(value) -> str:
 class _Parser:
     """Walk source tokens once, optionally collecting non-overlapping edits in order."""
 
-    def __init__(self, raw: bytes, jsonc: bool):
+    def __init__(self, raw: bytes, jsonc: bool, replace_paths=()):
         self.text = raw.decode("utf-8")
         self.pos = 1 if self.text.startswith("\ufeff") else 0
         self.jsonc = jsonc
         self.space = _JSONC_SPACE if jsonc else _SPACE
         self.edits: list[tuple[int, int, str]] = []
+        self.replace_paths = frozenset(replace_paths)
 
     def _skip(self):
         self.pos = self.space.match(self.text, self.pos).end()
@@ -45,10 +46,15 @@ class _Parser:
             raise self._error("Extra content after root object")
         return result
 
-    def _value(self, updated):
+    def _value(self, updated, path=()):
         start = self.pos
+        if updated is not _READ_ONLY and path in self.replace_paths:
+            original = self._value(_READ_ONLY)
+            if _encode(original) != _encode(updated):
+                self.edits.append((start, self.pos, _encode(updated)))
+            return original
         if self.text.startswith(("{", "["), start):
-            return self._container(updated)
+            return self._container(updated, path)
         value, self.pos = _DECODER.raw_decode(self.text, start)
         if isinstance(value, float) and not math.isfinite(value):
             raise self._error("Non-finite JSON number")
@@ -73,7 +79,7 @@ class _Parser:
         self._skip()
         return key
 
-    def _container(self, updated):
+    def _container(self, updated, path=()):
         is_object = self.text[self.pos] == "{"
         close = "}" if is_object else "]"
         original = {} if is_object else []
@@ -94,7 +100,7 @@ class _Parser:
                 if missing:
                     raise ValueError("Cannot remove existing JSON entries")
                 child = updated[key]
-            value = self._value(child)
+            value = self._value(child, (*path, key))
             if is_object:
                 original[key] = value
             else:
@@ -148,9 +154,13 @@ def loads(raw: bytes, *, jsonc: bool = False) -> dict:
     return _Parser(raw, jsonc).parse()
 
 
-def render(raw: bytes, updated: dict, *, jsonc: bool = False) -> bytes:
-    """Replace scalars by key or index and append entries. Reject structural changes."""
-    parser = _Parser(raw, jsonc)
+def render(raw: bytes, updated: dict, *, jsonc: bool = False, replace_paths=()) -> bytes:
+    """Edit additively except at explicitly authorized tuple paths.
+
+    Selected subtrees may be replaced (including removals inside them). Comments
+    inside a changed subtree are lost; all text outside it remains untouched.
+    """
+    parser = _Parser(raw, jsonc, replace_paths)
     parser.parse(updated)
     if not parser.edits:
         return raw

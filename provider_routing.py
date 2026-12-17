@@ -10,12 +10,12 @@ from request_guard import XINGCHI_MESSAGES_UPSTREAM_PATHS, allowed_methods, xing
 from request_telemetry import current, route_request
 
 
-PROVIDER_LABELS = {"xingchi": "Xingchi", "freegg": "FreeGG", "exosai": "ExosAI", "openminds": "OpenMinds", "turborouter": "TurboRouter"}
+PROVIDER_LABELS = {"xingchi": "Xingchi", "omniai": "OmniAi", "freegg": "FreeGG", "exosai": "ExosAI", "openminds": "OpenMinds", "turborouter": "TurboRouter"}
 XINGCHI_ANTHROPIC_KEY_ENV = "XINGCHI_ANTHROPIC_API_KEY"
 _XINGCHI_ANTHROPIC_UPSTREAM_PATHS = XINGCHI_MESSAGES_UPSTREAM_PATHS | frozenset({
     "/antigravity/models", "/antigravity/v1/models",
 })
-_RETIRED_PROVIDER_ALIASES = frozenset({"omniai", "moyuu"})
+_RETIRED_PROVIDER_ALIASES = frozenset({"moyuu"})
 _ANTHROPIC_ROUTING_PATHS = frozenset({
     "/v1/messages", "/messages", "/v1/messages/count_tokens", "/messages/count_tokens",
 })

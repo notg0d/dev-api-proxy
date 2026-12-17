@@ -84,9 +84,9 @@ class ProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
         for app in (proxy.app, chat_proxy.app):
             async with self.client(app) as client:
                 health = (await client.get("/_health")).json()
-                self.assertEqual(set(health["additional_upstreams"]), {"xingchi", "freegg", "exosai", "openminds", "turborouter"})
-                self.assertEqual(health["provider_model_prefixes"], ["xingchi", "freegg", "exosai", "openminds", "turborouter"])
-                for provider in ("omniai", "moyuu"):
+                self.assertEqual(set(health["additional_upstreams"]), {"xingchi", "omniai", "freegg", "exosai", "openminds", "turborouter"})
+                self.assertEqual(health["provider_model_prefixes"], ["xingchi", "omniai", "freegg", "exosai", "openminds", "turborouter"])
+                for provider in ("moyuu",):
                     self.assertEqual((await client.get(f"/{provider}/v1/models")).status_code, 404)
                     self.assertEqual((await client.post(f"/{provider}/v1/responses", json={})).status_code, 404)
                     for path in ("/v1/responses", "/v1/chat/completions", "/xingchi/v1/responses/compact"):

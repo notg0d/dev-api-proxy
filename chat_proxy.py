@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 import proxy
 import xingchi_proxy
+import omniai_proxy
 import freegg_proxy
 import exosai_proxy
 import openminds_proxy
@@ -714,7 +715,7 @@ async def _app_lifespan(_: FastAPI):
 
 app = FastAPI(
     title="dev-api-proxy",
-    description="Local Chat Completions and Responses proxy for OpenCode with primary, Xingchi, and FreeGG routes",
+    description="Local Chat Completions and Responses proxy for OpenCode with primary, Xingchi, OmniAi, and FreeGG routes",
     version=VERSION,
     lifespan=_app_lifespan,
 )
@@ -751,7 +752,8 @@ async def health():
         "uptime_seconds": round(time.time() - STATS["start_time"], 1),
         "upstream": UPSTREAM,
         "additional_upstreams": {
-            "xingchi": xingchi_proxy.UPSTREAM, "freegg": freegg_proxy.UPSTREAM,
+            "xingchi": xingchi_proxy.UPSTREAM, "omniai": omniai_proxy.UPSTREAM,
+            "freegg": freegg_proxy.UPSTREAM,
             "exosai": exosai_proxy.UPSTREAM, "openminds": openminds_proxy.UPSTREAM,
             "turborouter": turborouter_proxy.UPSTREAM,
         },
@@ -825,6 +827,7 @@ async def handle_chat_completions(request: Request):
 
 
 xingchi_proxy.register_routes(app, proxy)
+omniai_proxy.register_routes(app, proxy)
 freegg_proxy.register_routes(app, proxy)
 exosai_proxy.register_routes(app, proxy)
 openminds_proxy.register_routes(app, proxy)

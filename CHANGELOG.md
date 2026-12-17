@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.19.0 - 2026-12-17
+
+### Added
+
+- OmniAi provider namespace at `/omniai/v1` with `OMNIAI_API_KEY` fallback, `/omniai/<model>` picker routing, dashboard discovery, and model-sync destinations for OpenCode and OMO. OmniAi is a Sub2API gateway, so the proxy exposes the native Responses, Anthropic Messages, Gemini, Chat, embeddings, and image surfaces without Xingchi session filtering or history compaction; only the `/omniai/codex/v1` facade converts Chat Completions.
+- OmniAi model catalogs join the `sync_models.py` automation alongside the primary, Xingchi, FreeGG, ExosAI, OpenMinds, and TurboRouter catalogs.
+
+### Changed
+
+- Model synchronization now refreshes context limits and reasoning controls for models that already exist in client configurations, not only new models. Provider catalogs take priority; exact `models.dev` reference metadata fills gaps, and unknown values stay unchanged.
+- `client_json.render()` accepts explicit `replace_paths` so sync can replace authorized model subtrees while preserving all surrounding text, comments, and formatting.
+
+### Upgrade notes
+
+Keep `.env` and restart the proxy worker. The OmniAi namespace is inert until `OMNIAI_API_KEY` is set or a client sends its own OmniAi key. Check that `/_health` reports version `1.19.0`.
+See the [release notes](docs/releases/v1.19.0.md#upgrade).
+
 ## 1.18.0 - 2026-12-16
 
 ### Added

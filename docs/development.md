@@ -17,6 +17,7 @@ Do not use real provider keys or paid model requests for automated tests.
 | `provider_routing.py` | Provider-qualified model dispatch and cross-provider credential isolation |
 | `xingchi_proxy.py` | Native relay implementation, provider Chat conversion, and optional Xingchi filtering |
 | `xingchi_context.py` | Xingchi history compaction with local excerpts or cached model summaries |
+| `omniai_proxy.py` | OmniAi registration and upstream setting |
 | `freegg_proxy.py` | FreeGG registration and upstream setting |
 | `exosai_proxy.py` | Native ExosAI registration, upstream setting, and single-attempt policy |
 | `model_catalog.py` | Provider-labelled catalog generator with hidden compatibility entries |

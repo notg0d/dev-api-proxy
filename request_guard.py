@@ -86,6 +86,7 @@ POST_PATHS = frozenset({
 
 
 XINGCHI_PREFIX = "/xingchi"
+OMNIAI_PREFIX = "/omniai"
 FREEGG_PREFIX = "/freegg"
 EXOSAI_PREFIX = "/exosai"
 OPENMINDS_PREFIX = "/openminds"
@@ -211,6 +212,11 @@ def xingchi_upstream_path(path: str) -> str:
     return _sub2api_upstream_path(path, XINGCHI_PREFIX)
 
 
+def omniai_upstream_path(path: str) -> str:
+    """Map the isolated OmniAi namespace to the Sub2API gateway routes."""
+    return _sub2api_upstream_path(path, OMNIAI_PREFIX)
+
+
 def _sub2api_upstream_path(path: str, prefix: str) -> str:
     if not path.startswith(prefix + "/"):
         return ""
@@ -263,6 +269,8 @@ def allowed_methods(path: str) -> frozenset[str]:
         return _newapi_allowed_methods(path, TURBOROUTER_PREFIX)
     if path.startswith(FREEGG_PREFIX + "/"):
         return _newapi_allowed_methods(path, FREEGG_PREFIX)
+    if path.startswith(OMNIAI_PREFIX + "/"):
+        return _sub2api_allowed_methods(path, OMNIAI_PREFIX)
     if path.startswith(XINGCHI_PREFIX + "/"):
         return _xingchi_allowed_methods(path)
     if path in ("/_health", "/_stats", "/v1/models", "/models"):
@@ -304,7 +312,7 @@ class ProxyRequestGuard:
         if path in ("/_health", "/_stats"):
             await self._handle_request(scope, receive, send, methods)
             return
-        provider = (next((prefix[1:] for prefix in (XINGCHI_PREFIX, FREEGG_PREFIX, EXOSAI_PREFIX, OPENMINDS_PREFIX, TURBOROUTER_PREFIX)
+        provider = (next((prefix[1:] for prefix in (XINGCHI_PREFIX, OMNIAI_PREFIX, FREEGG_PREFIX, EXOSAI_PREFIX, OPENMINDS_PREFIX, TURBOROUTER_PREFIX)
                           if path.startswith(prefix + "/")), "primary") if methods else "local")
         method = scope.get("method")
         trace = RequestTrace(method if method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"} else "OTHER",

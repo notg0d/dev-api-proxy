@@ -1,7 +1,7 @@
 # Providers and API routes
 
 Use the local namespace that matches your provider key and model access.
-Both proxy modes install the same Xingchi, FreeGG, ExosAI, OpenMinds, TurboRouter, and model-prefix routes.
+Both proxy modes install the same Xingchi, OmniAi, FreeGG, ExosAI, OpenMinds, TurboRouter, and model-prefix routes.
 The exact route and method allowlist is in `../request_guard.py`.
 
 ## Client base URLs
@@ -13,6 +13,7 @@ The standalone `proxy.py` entry point also uses `8789`. It provides Responses re
 | --- | --- | --- | --- |
 | Primary | `http://127.0.0.1:8789/v1` | `http://127.0.0.1:8789` | Not exposed as a primary Gemini namespace |
 | Xingchi | `http://127.0.0.1:8789/xingchi/v1` | `http://127.0.0.1:8789/xingchi` | `http://127.0.0.1:8789/xingchi/v1beta` |
+| OmniAi | `http://127.0.0.1:8789/omniai/v1` | `http://127.0.0.1:8789/omniai` | `http://127.0.0.1:8789/omniai/v1beta` |
 | FreeGG | `http://127.0.0.1:8789/freegg/v1` | `http://127.0.0.1:8789/freegg` | `http://127.0.0.1:8789/freegg/v1beta` |
 | ExosAI | `http://127.0.0.1:8789/exosai/v1` | `http://127.0.0.1:8789/exosai` | Not exposed |
 | OpenMinds | `http://127.0.0.1:8789/openminds/v1` | `http://127.0.0.1:8789/openminds` | `http://127.0.0.1:8789/openminds/v1beta` |
@@ -31,6 +32,7 @@ Without one, the relay uses its provider-specific variable:
 | Namespace | Fallback variable | Default server |
 | --- | --- | --- |
 | `/xingchi` | `XINGCHI_API_KEY` | `https://api.xingchiapi.com` |
+| `/omniai` | `OMNIAI_API_KEY` | `https://sub.omniai.cc` |
 | `/freegg` | `FREEGG_API_KEY` | `https://freegg.app` |
 | `/exosai` | `EXOSAI_API_KEY` | `https://api.exosai.tech` |
 | `/openminds` | `OPENMINDS_API_KEY` | `https://openminds.one` |
@@ -317,6 +319,32 @@ The Xingchi session filter does not apply to TurboRouter.
 
 An unauthenticated probe returned `401 new_api_error` for `GET /v1/models`, confirming the standard New API surface.
 Authenticated model access, generation, prices, and quotas were not verified by the public probes.
+
+## OmniAi
+
+Use the API host `https://sub.omniai.cc`, with an OmniAi Bearer key.
+OmniAi has a separate `/omniai` namespace and `OMNIAI_API_KEY` fallback.
+It is a Sub2API gateway, so the proxy exposes the same native surface as Xingchi,
+without Xingchi session filtering or history compaction:
+
+| Client route | Upstream route | Method |
+| --- | --- | --- |
+| `/omniai/v1/responses`, `compact`, and `input_tokens` subpaths | Same path without the provider prefix | `POST` |
+| `/omniai/v1/chat/completions` | Native relay | `POST` |
+| `/omniai/v1/messages`, `/omniai/v1/messages/count_tokens` | Same path without the provider prefix | `POST` |
+| `/omniai/v1/models`, single-model paths | Same path without the provider prefix | `GET` |
+| `/omniai/v1/usage`, `/omniai/v1/sub2api/billing` | Same path without the provider prefix | `GET` |
+| `/omniai/v1/embeddings`, `/omniai/v1/images/generations`, `/omniai/v1/images/edits` | Same path without the provider prefix | `POST` |
+| `/omniai/v1/images/tasks/{task_id}` | Same path without the provider prefix | `GET` |
+| `/omniai/v1beta/models/{model}:{action}` | Same path without the provider prefix | `POST` |
+
+Gemini actions: `generateContent`, `streamGenerateContent`, `countTokens`, `embedContent`, and `batchEmbedContents`.
+The Antigravity paths (`/antigravity/models`, `/antigravity/v1/messages`, and related discovery routes) use the same Sub2API mapping.
+The `/omniai/codex/v1` facade maps Responses and discovery to `/backend-api/codex/...`; its Chat Completions route converts to `/backend-api/codex/responses`.
+The Xingchi session filter does not apply to OmniAi.
+
+An unauthenticated probe returned `401` for `GET /v1/models`.
+Authenticated model access and generation depend on the OmniAi account and its key, and were not verified by public probes.
 
 ## Errors and limits
 

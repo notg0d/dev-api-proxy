@@ -207,6 +207,7 @@ _load_env()
 
 # Native provider configuration must see the same .env values as the main proxy.
 import xingchi_proxy
+import omniai_proxy
 import freegg_proxy
 import exosai_proxy
 import openminds_proxy
@@ -847,6 +848,7 @@ def redact_sensitive(text: str) -> str:
         PROXY_AUTH_TOKEN, os.environ.get("CODEX_GATEWAY_API_KEY"),
         os.environ.get("AGENTROUTER_API_KEY"), os.environ.get("CODEX_AGENTROUTER_GATEWAY_KEY"),
         os.environ.get("XINGCHI_API_KEY"), os.environ.get(XINGCHI_ANTHROPIC_KEY_ENV),
+        os.environ.get("OMNIAI_API_KEY"),
         os.environ.get("FREEGG_API_KEY"),
         os.environ.get("EXOSAI_API_KEY"),
         os.environ.get("OPENMINDS_API_KEY"),
@@ -1113,6 +1115,7 @@ def startup_summary(
     providers = (
         ("Primary", primary_upstream or UPSTREAM, "/v1", primary_fallback),
         ("Xingchi", xingchi_proxy.UPSTREAM, "/xingchi/v1", bool(os.environ.get("XINGCHI_API_KEY"))),
+        ("OmniAi", omniai_proxy.UPSTREAM, "/omniai/v1", bool(os.environ.get("OMNIAI_API_KEY"))),
         ("FreeGG", freegg_proxy.UPSTREAM, "/freegg/v1", bool(os.environ.get("FREEGG_API_KEY"))),
         ("ExosAI", exosai_proxy.UPSTREAM, "/exosai/v1", bool(os.environ.get("EXOSAI_API_KEY"))),
         ("OpenMinds", openminds_proxy.UPSTREAM, "/openminds/v1", bool(os.environ.get("OPENMINDS_API_KEY"))),
@@ -1164,7 +1167,7 @@ async def _app_lifespan(_: FastAPI):
 
 app = FastAPI(
     title="dev-api-proxy",
-    description="Local Responses proxy for OpenCode with primary-upstream recovery and native Xingchi, FreeGG, ExosAI, OpenMinds, and TurboRouter routes",
+    description="Local Responses proxy for OpenCode with primary-upstream recovery and native Xingchi, OmniAi, FreeGG, ExosAI, OpenMinds, and TurboRouter routes",
     version=VERSION,
     lifespan=_app_lifespan,
 )
@@ -1232,7 +1235,8 @@ async def health():
         "uptime_seconds": uptime_s,
         "upstream": UPSTREAM,
         "additional_upstreams": {
-            "xingchi": xingchi_proxy.UPSTREAM, "freegg": freegg_proxy.UPSTREAM,
+            "xingchi": xingchi_proxy.UPSTREAM, "omniai": omniai_proxy.UPSTREAM,
+            "freegg": freegg_proxy.UPSTREAM,
             "exosai": exosai_proxy.UPSTREAM, "openminds": openminds_proxy.UPSTREAM,
             "turborouter": turborouter_proxy.UPSTREAM,
         },
@@ -2313,6 +2317,7 @@ async def recover_responses_request(
             return last_failure_response
 
 xingchi_proxy.register_routes(app, sys.modules[__name__])
+omniai_proxy.register_routes(app, sys.modules[__name__])
 freegg_proxy.register_routes(app, sys.modules[__name__])
 exosai_proxy.register_routes(app, sys.modules[__name__])
 openminds_proxy.register_routes(app, sys.modules[__name__])

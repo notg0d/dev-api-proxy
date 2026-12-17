@@ -314,8 +314,8 @@ class RenderingTests(unittest.TestCase):
                         rendered = "\n".join(lines)
                         for feature in ("All APIs", "http://127.0.0.1:8789", "Responses + Chat"):
                             self.assertIn(feature, rendered)
-                        providers = (("Xingchi", "FreeGG", "ExosAI", "OpenMinds", "TurboRouter") if columns < 60 else
-                                     ("/xingchi/v1", "/freegg/v1", "/exosai/v1", "/openminds/v1", "/turborouter/v1"))
+                        providers = (("Xingchi", "OmniAi", "FreeGG", "ExosAI", "OpenMinds", "TurboRouter") if columns < 60 else
+                                     ("/xingchi/v1", "/omniai/v1", "/freegg/v1", "/exosai/v1", "/openminds/v1", "/turborouter/v1"))
                         for provider in providers:
                             self.assertIn(provider, rendered)
 
@@ -330,9 +330,9 @@ class RenderingTests(unittest.TestCase):
 
                 rendered = "\n".join(frame.lines)
                 features = ("http://127.0.0.1:8789/_health", "Responses + Chat",
-                            "Xingchi", "FreeGG", "ExosAI", "OpenMinds", "TurboRouter") if columns < 60 else (
+                            "Xingchi", "OmniAi", "FreeGG", "ExosAI", "OpenMinds", "TurboRouter") if columns < 60 else (
                             "http://127.0.0.1:8789/_health", "Responses + Chat Completions",
-                            "/xingchi/v1", "/freegg/v1", "/exosai/v1", "/openminds/v1", "/turborouter/v1")
+                            "/xingchi/v1", "/omniai/v1", "/freegg/v1", "/exosai/v1", "/openminds/v1", "/turborouter/v1")
                 for feature in features:
                     self.assertIn(feature, rendered)
 

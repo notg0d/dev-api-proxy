@@ -73,6 +73,7 @@ class ModelDiscovery:
         ("xingchi", "Xingchi", "/xingchi/v1/models", ("XINGCHI_API_KEY",)),
         ("xingchi-anthropic", "Xingchi Anthropic", "/xingchi/antigravity/v1/models",
          ("XINGCHI_ANTHROPIC_API_KEY", "XINGCHI_API_KEY")),
+        ("omniai", "OmniAi", "/omniai/v1/models", ("OMNIAI_API_KEY",)),
         ("freegg", "FreeGG", "/freegg/v1/models", ("FREEGG_API_KEY",)),
         ("exosai", "ExosAI", "/exosai/v1/models", ("EXOSAI_API_KEY",)),
         ("openminds", "OpenMinds", "/openminds/v1/models", ("OPENMINDS_API_KEY",)),
@@ -289,7 +290,8 @@ def _parse_models(payload: Mapping[str, JsonValue]) -> tuple[ModelEntry, ...]:
 
 def _display_text(value: str) -> str:
     for name in ("PROXY_AUTH_TOKEN", "CODEX_GATEWAY_API_KEY", "AGENTROUTER_API_KEY", "XINGCHI_API_KEY",
-                 "XINGCHI_ANTHROPIC_API_KEY", "FREEGG_API_KEY", "EXOSAI_API_KEY", "OPENMINDS_API_KEY"):
+                 "XINGCHI_ANTHROPIC_API_KEY", "OMNIAI_API_KEY", "FREEGG_API_KEY", "EXOSAI_API_KEY",
+                 "OPENMINDS_API_KEY", "TURBOROUTER_API_KEY"):
         secret = os.environ.get(name, "")
         if secret:
             value = value.replace(secret, "[redacted]")
